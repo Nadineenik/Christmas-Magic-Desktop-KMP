@@ -8,7 +8,11 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
@@ -22,6 +26,7 @@ import androidx.compose.ui.graphics.toComposeImageBitmap
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.IntOffset
@@ -41,9 +46,12 @@ import kotlin.math.sin
 import kotlin.random.Random
 
 private val DeepInk = Color(0xFF3A261E)
+private val MutedInk = Color(0xFF7B5E4B)
 private val CrimsonRibbon = Color(0xFFA82A2A)
 private val WarmParchment = Color(0xFFF3E3C3)
+private val SoftCreamChip = Color(0xFFFBF6EC)
 private val CreamyCard = Color(0xFFFFFDF8)
+private val CardDivider = Color(0xFFE6D8C3)
 private val PineLeaf = Color(0xFF5D823A)
 private val StarlightGold = Color(0xFFF5B841)
 private val CozyGinger = Color(0xFFB67845)
@@ -107,10 +115,10 @@ private fun DesktopOverlayContent(
     var frameIndex by remember { mutableStateOf(0) }
     var totalTimeSec by remember { mutableStateOf(0f) }
 
-    var dockXDp by remember { mutableStateOf((screenWidthDp - 450f).coerceAtLeast(20f)) }
-    var dockYDp by remember { mutableStateOf(20f) }
-    var dockWidthDp by remember { mutableStateOf(420f) }
-    var dockHeightDp by remember { mutableStateOf(165f) }
+    var dockXDp by remember { mutableStateOf((screenWidthDp - 410f).coerceAtLeast(20f)) }
+    var dockYDp by remember { mutableStateOf(24f) }
+    var dockWidthDp by remember { mutableStateOf(380f) }
+    var dockHeightDp by remember { mutableStateOf(240f) }
     var dockCollapsed by remember { mutableStateOf(false) }
     var isDockDragged by remember { mutableStateOf(false) }
 
@@ -142,8 +150,9 @@ private fun DesktopOverlayContent(
             delay(33L)
             tick++
             totalTimeSec += 0.033f
-            world = ChristmasWorldEngine.step(world, deltaSec = 0.033f, randomValue = Random.nextFloat())
-            if (tick % 4 == 0) {
+            world = ChristmasWorldEngine.step(world, deltaSec = 0.033f)
+            // Плавный ритм 5 кадров/сек (~200 мс), как в Node.js-версии
+            if (tick % 6 == 0) {
                 frameIndex = (frameIndex + 1) % 4
             }
             if (world.showSnow) {
@@ -180,11 +189,20 @@ private fun DesktopOverlayContent(
                 cx in left..right && cy in top..bottom
             }
 
+            val giftSize = (70f * world.scaleMultiplier).coerceIn(44f, 96f)
+            val overGift = world.giftVisible && run {
+                val left = world.giftXDp - 8f
+                val right = world.giftXDp + giftSize + 8f
+                val bottom = screenHeightDp - 16f + world.giftYDp + 8f
+                val top = bottom - giftSize - 8f
+                cx in left..right && cy in top..bottom
+            }
+
             val overDock = cx in (dockXDp - 6f)..(dockXDp + dockWidthDp + 6f) &&
                     cy in (dockYDp - 6f)..(dockYDp + dockHeightDp + 6f)
 
-            val anyDragging = isDockDragged || world.actors.any { it.isDragging }
-            WindowsOverlayHelper.setClickThrough(awtWindow, !(overActor || overDock || anyDragging))
+            val anyDragging = isDockDragged || world.isGiftDragging || world.actors.any { it.isDragging }
+            WindowsOverlayHelper.setClickThrough(awtWindow, !(overActor || overGift || overDock || anyDragging))
         }
     }
 
@@ -206,14 +224,30 @@ private fun DesktopOverlayContent(
             }
         }
 
+        // Подарок теперь можно свободно перетаскивать по экрану
         if (world.giftVisible && giftBitmap != null) {
+            val giftSize = (70f * world.scaleMultiplier).coerceIn(44f, 96f)
             Image(
                 bitmap = giftBitmap,
                 contentDescription = "Подарок",
                 modifier = Modifier
                     .align(Alignment.BottomStart)
-                    .offset(x = world.giftXDp.dp, y = (-16).dp)
-                    .size((68f * world.scaleMultiplier).coerceIn(42f, 96f).dp)
+                    .offset(x = world.giftXDp.dp, y = (-16f + world.giftYDp).dp)
+                    .size(giftSize.dp)
+                    .pointerInput(Unit) {
+                        detectDragGestures(
+                            onDragEnd = { world = ChristmasWorldEngine.endGiftDrag(world) },
+                            onDragCancel = { world = ChristmasWorldEngine.endGiftDrag(world) },
+                            onDrag = { change, dragAmount ->
+                                change.consume()
+                                world = ChristmasWorldEngine.dragGiftBy(
+                                    world = world,
+                                    deltaX = dragAmount.x / density,
+                                    deltaY = dragAmount.y / density
+                                )
+                            }
+                        )
+                    }
             )
         }
 
@@ -234,7 +268,7 @@ private fun DesktopOverlayContent(
                 actor.speech?.let { phrase ->
                     Surface(
                         color = CreamyCard,
-                        shape = RoundedCornerShape(14.dp),
+                        shape = RoundedCornerShape(12.dp),
                         border = BorderStroke(1.5.dp, DeepInk),
                         shadowElevation = 4.dp,
                         modifier = Modifier
@@ -252,7 +286,6 @@ private fun DesktopOverlayContent(
                 }
 
                 if (primarySheet != null) {
-                    val activeFrame = if (actor.pose == ActorPose.IDLE) 0 else frameIndex
                     Canvas(
                         modifier = Modifier
                             .width(widthDp.dp)
@@ -286,7 +319,7 @@ private fun DesktopOverlayContent(
                     ) {
                         drawSpriteFrame(
                             bitmap = primarySheet,
-                            frameIndex = activeFrame,
+                            frameIndex = frameIndex,
                             flipHorizontal = !actor.facingRight
                         )
                     }
@@ -317,13 +350,13 @@ private fun DesktopOverlayContent(
             onTogglePause = { world = ChristmasWorldEngine.togglePause(world) },
             onToggleSleep = { world = ChristmasWorldEngine.toggleSleep(world) },
             onToggleSnow = { world = ChristmasWorldEngine.toggleSnow(world) },
-            onScaleDelta = { delta ->
-                world = ChristmasWorldEngine.setScaleMultiplier(world, world.scaleMultiplier + delta)
+            onToggleGift = { world = ChristmasWorldEngine.toggleGift(world) },
+            onScaleChange = { newScale ->
+                world = ChristmasWorldEngine.setScaleMultiplier(world, newScale)
             },
             onTriggerScene = { world = ChristmasWorldEngine.triggerScene(world, it) },
             onStopScene = { world = ChristmasWorldEngine.stopScene(world) },
             onToggleAutoScenes = { world = ChristmasWorldEngine.toggleAutoScenes(world) },
-            onHideGift = { world = ChristmasWorldEngine.hideGift(world) },
             onExit = onExit
         )
     }
@@ -343,24 +376,25 @@ private fun StorybookControlDock(
     onTogglePause: () -> Unit,
     onToggleSleep: () -> Unit,
     onToggleSnow: () -> Unit,
-    onScaleDelta: (Float) -> Unit,
+    onToggleGift: () -> Unit,
+    onScaleChange: (Float) -> Unit,
     onTriggerScene: (ActiveScene) -> Unit,
     onStopScene: () -> Unit,
     onToggleAutoScenes: () -> Unit,
-    onHideGift: () -> Unit,
     onExit: () -> Unit
 ) {
     Surface(
         color = CreamyCard,
-        shape = RoundedCornerShape(16.dp),
+        shape = RoundedCornerShape(if (collapsed) 22.dp else 18.dp),
         border = BorderStroke(1.5.dp, DeepInk),
-        shadowElevation = 8.dp,
+        shadowElevation = 10.dp,
         modifier = Modifier
             .offset(x = dockXDp.dp, y = dockYDp.dp)
             .onSizeChanged { onSizeMeasured(it.width, it.height) }
-            .widthIn(min = if (collapsed) 210.dp else 380.dp, max = 460.dp)
+            .widthIn(min = if (collapsed) 220.dp else 360.dp, max = 410.dp)
     ) {
         Column {
+            // Сказочная шапка панели — перетаскивается мышкой
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -378,157 +412,205 @@ private fun StorybookControlDock(
                             }
                         )
                     }
-                    .padding(horizontal = 12.dp, vertical = 7.dp)
+                    .padding(horizontal = 14.dp, vertical = 9.dp)
             ) {
-                Text(
-                    text = "≡  Christmas Magic",
-                    color = DeepInk,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.ExtraBold
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(9.dp)
+                            .clip(CircleShape)
+                            .background(CrimsonRibbon)
+                    )
+                    Text(
+                        text = "Christmas Magic",
+                        color = DeepInk,
+                        fontFamily = FontFamily.Serif,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    DockMiniBadge(
-                        label = if (collapsed) "Развернуть ▸" else "Свернуть ▾",
+                    HeaderButton(
+                        label = if (collapsed) "Открыть" else "Свернуть",
                         bg = CreamyCard,
                         fg = DeepInk,
+                        borderColor = DeepInk.copy(alpha = 0.35f),
                         onClick = onToggleCollapse
                     )
-                    DockMiniBadge(
+                    HeaderButton(
                         label = "×",
                         bg = CrimsonRibbon,
                         fg = Color.White,
+                        borderColor = CrimsonRibbon,
                         onClick = onExit
                     )
                 }
             }
 
             if (!collapsed) {
+                HorizontalDivider(thickness = 1.dp, color = CardDivider)
+
                 Column(
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.padding(10.dp)
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)
                 ) {
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        world.actors.forEach { actor ->
-                            DockChip(
-                                label = actor.id.displayName,
-                                active = actor.visible,
-                                activeBg = PineLeaf,
-                                onClick = { onToggleActor(actor.id) }
-                            )
-                        }
-                    }
-
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        DockChip(
-                            label = if (world.isPaused) "Гулять" else "Пауза",
-                            active = !world.isPaused,
-                            activeBg = CozyGinger,
-                            onClick = onTogglePause
-                        )
-                        DockChip(
-                            label = if (world.isSleeping) "Разбудить" else "Спать",
-                            active = world.isSleeping,
-                            activeBg = DeepInk,
-                            onClick = onToggleSleep
-                        )
-                        DockChip(
-                            label = if (world.showSnow) "Снег ✓" else "Снег",
-                            active = world.showSnow,
-                            activeBg = PineLeaf,
-                            onClick = onToggleSnow
-                        )
-
-                        Spacer(modifier = Modifier.weight(1f))
-
+                    // Блок 1: Персонажи
+                    Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                        SectionCaption("ПЕРСОНАЖИ")
                         Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(WarmParchment)
-                                .padding(horizontal = 6.dp, vertical = 3.dp)
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.fillMaxWidth()
                         ) {
-                            Text(
-                                text = "−",
-                                color = DeepInk,
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.ExtraBold,
-                                modifier = Modifier
-                                    .clickable { onScaleDelta(-0.1f) }
-                                    .padding(horizontal = 4.dp)
+                            world.actors.forEach { actor ->
+                                val dotColor = when (actor.id) {
+                                    CharacterKind.SANTA -> CrimsonRibbon
+                                    CharacterKind.SNOWMAN -> StarlightGold
+                                    CharacterKind.TREE -> PineLeaf
+                                    CharacterKind.REINDEER -> CozyGinger
+                                }
+                                CharacterPill(
+                                    label = actor.id.displayName,
+                                    active = actor.visible,
+                                    dotColor = dotColor,
+                                    modifier = Modifier.weight(1f),
+                                    onClick = { onToggleActor(actor.id) }
+                                )
+                            }
+                        }
+                    }
+
+                    // Блок 2: Поведение и подарки
+                    Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                        SectionCaption("ПОВЕДЕНИЕ И ЭФФЕКТЫ")
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            ActionPill(
+                                label = if (world.isPaused) "На месте" else "Гуляют",
+                                active = !world.isPaused,
+                                activeBg = WarmParchment,
+                                activeFg = DeepInk,
+                                modifier = Modifier.weight(1f),
+                                onClick = onTogglePause
                             )
-                            Text(
-                                text = "${(world.scaleMultiplier * 100).roundToInt()}%",
-                                color = DeepInk,
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Bold
+                            ActionPill(
+                                label = if (world.isSleeping) "Разбудить" else "Спать",
+                                active = world.isSleeping,
+                                activeBg = DeepInk,
+                                activeFg = Color.White,
+                                modifier = Modifier.weight(1f),
+                                onClick = onToggleSleep
                             )
-                            Text(
-                                text = "+",
-                                color = DeepInk,
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.ExtraBold,
-                                modifier = Modifier
-                                    .clickable { onScaleDelta(0.1f) }
-                                    .padding(horizontal = 4.dp)
+                            ActionPill(
+                                label = "Снег",
+                                active = world.showSnow,
+                                activeBg = StarlightGold,
+                                activeFg = DeepInk,
+                                modifier = Modifier.weight(0.8f),
+                                onClick = onToggleSnow
+                            )
+                            ActionPill(
+                                label = "Подарок",
+                                active = world.giftVisible,
+                                activeBg = PineLeaf,
+                                activeFg = Color.White,
+                                modifier = Modifier.weight(0.95f),
+                                onClick = onToggleGift
                             )
                         }
                     }
 
+                    // Блок 3: Плавный ползунок размера
                     Row(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(SoftCreamChip)
+                            .padding(horizontal = 10.dp, vertical = 4.dp)
                     ) {
-                        DockChip(
-                            label = "Встреча",
-                            active = world.activeScene == ActiveScene.SANTA_SNOWMAN_MEETING,
-                            activeBg = StarlightGold,
-                            activeFg = DeepInk,
-                            onClick = { onTriggerScene(ActiveScene.SANTA_SNOWMAN_MEETING) }
+                        Text(
+                            text = "Размер",
+                            color = MutedInk,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold
                         )
-                        DockChip(
-                            label = "Ёлка и олень",
-                            active = world.activeScene == ActiveScene.TREE_DEER_REUNION,
-                            activeBg = StarlightGold,
-                            activeFg = DeepInk,
-                            onClick = { onTriggerScene(ActiveScene.TREE_DEER_REUNION) }
+                        Slider(
+                            value = world.scaleMultiplier,
+                            onValueChange = onScaleChange,
+                            valueRange = 0.6f..1.3f,
+                            colors = SliderDefaults.colors(
+                                thumbColor = CrimsonRibbon,
+                                activeTrackColor = CrimsonRibbon,
+                                inactiveTrackColor = CardDivider
+                            ),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(26.dp)
                         )
-                        DockChip(
-                            label = "Подарок!",
-                            active = false,
-                            activeBg = CrimsonRibbon,
-                            onClick = { onTriggerScene(ActiveScene.GIFT_DROP) }
+                        Text(
+                            text = "${(world.scaleMultiplier * 100).roundToInt()}%",
+                            color = DeepInk,
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold
                         )
-                        DockChip(
-                            label = if (world.autoScenesEnabled) "Авто ✓" else "Авто",
-                            active = world.autoScenesEnabled,
-                            activeBg = PineLeaf,
-                            onClick = onToggleAutoScenes
-                        )
-                        if (world.activeScene != ActiveScene.NONE) {
-                            DockChip(
-                                label = "Стоп",
-                                active = true,
-                                activeBg = CrimsonRibbon,
-                                onClick = onStopScene
+                    }
+
+                    // Блок 4: Сценки
+                    Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                        SectionCaption("СЦЕНКИ")
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            ActionPill(
+                                label = "Встреча",
+                                active = world.activeScene == ActiveScene.SANTA_SNOWMAN_MEETING,
+                                activeBg = StarlightGold,
+                                activeFg = DeepInk,
+                                onClick = { onTriggerScene(ActiveScene.SANTA_SNOWMAN_MEETING) }
                             )
-                        }
-                        if (world.giftVisible) {
-                            DockChip(
-                                label = "Убрать дар",
-                                active = true,
-                                activeBg = CrimsonRibbon,
-                                onClick = onHideGift
+                            ActionPill(
+                                label = "Ёлка и олень",
+                                active = world.activeScene == ActiveScene.TREE_DEER_REUNION,
+                                activeBg = StarlightGold,
+                                activeFg = DeepInk,
+                                onClick = { onTriggerScene(ActiveScene.TREE_DEER_REUNION) }
                             )
+                            ActionPill(
+                                label = "Ура!",
+                                active = world.activeScene == ActiveScene.GIFT_DROP,
+                                activeBg = CrimsonRibbon,
+                                activeFg = Color.White,
+                                onClick = { onTriggerScene(ActiveScene.GIFT_DROP) }
+                            )
+                            ActionPill(
+                                label = if (world.autoScenesEnabled) "Авто ✓" else "Авто",
+                                active = world.autoScenesEnabled,
+                                activeBg = PineLeaf,
+                                activeFg = Color.White,
+                                onClick = onToggleAutoScenes
+                            )
+                            if (world.activeScene != ActiveScene.NONE) {
+                                ActionPill(
+                                    label = "Стоп",
+                                    active = true,
+                                    activeBg = CrimsonRibbon,
+                                    activeFg = Color.White,
+                                    onClick = onStopScene
+                                )
+                            }
                         }
                     }
                 }
@@ -538,16 +620,28 @@ private fun StorybookControlDock(
 }
 
 @Composable
-private fun DockMiniBadge(
+private fun SectionCaption(title: String) {
+    Text(
+        text = title,
+        color = MutedInk,
+        fontSize = 10.sp,
+        fontWeight = FontWeight.Bold,
+        letterSpacing = 0.8.sp
+    )
+}
+
+@Composable
+private fun HeaderButton(
     label: String,
     bg: Color,
     fg: Color,
+    borderColor: Color,
     onClick: () -> Unit
 ) {
     Surface(
         color = bg,
-        shape = RoundedCornerShape(8.dp),
-        border = BorderStroke(1.dp, DeepInk),
+        shape = RoundedCornerShape(9.dp),
+        border = BorderStroke(1.dp, borderColor),
         modifier = Modifier.clickable(onClick = onClick)
     ) {
         Text(
@@ -555,32 +649,75 @@ private fun DockMiniBadge(
             color = fg,
             fontSize = 11.sp,
             fontWeight = FontWeight.Bold,
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+            modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp)
         )
     }
 }
 
 @Composable
-private fun DockChip(
+private fun CharacterPill(
     label: String,
     active: Boolean,
-    activeBg: Color,
-    activeFg: Color = Color.White,
+    dotColor: Color,
+    modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
     Surface(
-        color = if (active) activeBg else WarmParchment,
-        shape = RoundedCornerShape(9.dp),
-        border = BorderStroke(1.dp, DeepInk.copy(alpha = 0.65f)),
-        modifier = Modifier.clickable(onClick = onClick)
+        color = if (active) DeepInk else SoftCreamChip,
+        shape = RoundedCornerShape(10.dp),
+        border = BorderStroke(1.dp, if (active) DeepInk else CardDivider),
+        modifier = modifier.clickable(onClick = onClick)
     ) {
-        Text(
-            text = label,
-            color = if (active) activeFg else DeepInk,
-            fontSize = 11.sp,
-            fontWeight = FontWeight.Bold,
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-        )
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Center,
+            modifier = Modifier.padding(horizontal = 6.dp, vertical = 6.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(7.dp)
+                    .clip(CircleShape)
+                    .background(if (active) dotColor else CardDivider)
+            )
+            Spacer(modifier = Modifier.width(5.dp))
+            Text(
+                text = label,
+                color = if (active) Color.White else MutedInk,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1
+            )
+        }
+    }
+}
+
+@Composable
+private fun ActionPill(
+    label: String,
+    active: Boolean,
+    activeBg: Color,
+    activeFg: Color,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
+    Surface(
+        color = if (active) activeBg else SoftCreamChip,
+        shape = RoundedCornerShape(10.dp),
+        border = BorderStroke(1.dp, if (active) DeepInk.copy(alpha = 0.7f) else CardDivider),
+        modifier = modifier.clickable(onClick = onClick)
+    ) {
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp)
+        ) {
+            Text(
+                text = label,
+                color = if (active) activeFg else MutedInk,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1
+            )
+        }
     }
 }
 

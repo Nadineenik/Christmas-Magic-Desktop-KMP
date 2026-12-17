@@ -1,7 +1,5 @@
 package com.nadinee.christmasmagic.desktop
 
-import kotlin.math.abs
-
 enum class CharacterKind(val id: String, val displayName: String, val defaultScalePercent: Int) {
     SANTA("santa", "Санта", 100),
     SNOWMAN("snowman", "Снеговик", 90),
@@ -47,7 +45,7 @@ data class WorldState(
     val screenHeightDp: Float = 1080f,
     val isPaused: Boolean = false,
     val isSleeping: Boolean = false,
-    val scaleMultiplier: Float = 1.0f,
+    val scaleMultiplier: Float = 0.85f,
     val activeScene: ActiveScene = ActiveScene.NONE,
     val sceneTimerSec: Float = 0f,
     val sceneCooldownSec: Float = 0f,
@@ -55,6 +53,7 @@ data class WorldState(
     val giftVisible: Boolean = false,
     val giftXDp: Float = 0f,
     val giftYDp: Float = 0f,
+    val isGiftDragging: Boolean = false,
     val showSnow: Boolean = true
 )
 
@@ -74,7 +73,7 @@ object ChristmasWorldEngine {
             ),
             ActorState(
                 id = CharacterKind.SNOWMAN,
-                xDp = safeW * 0.34f,
+                xDp = safeW * 0.36f,
                 facingRight = false,
                 pose = ActorPose.WALK,
                 baseHeightDp = 189f,
@@ -92,7 +91,7 @@ object ChristmasWorldEngine {
                 id = CharacterKind.REINDEER,
                 xDp = safeW * 0.78f,
                 facingRight = false,
-                pose = ActorPose.WALK,
+                pose = ActorPose.RUN,
                 baseHeightDp = 158f,
                 scalePercent = 75
             )
@@ -100,7 +99,8 @@ object ChristmasWorldEngine {
         return WorldState(
             actors = actors,
             screenWidthDp = safeW,
-            screenHeightDp = safeH
+            screenHeightDp = safeH,
+            giftXDp = safeW * 0.54f
         )
     }
 
@@ -149,13 +149,13 @@ object ChristmasWorldEngine {
 
         if (world.autoScenesEnabled && nextScene == ActiveScene.NONE && nextCooldown <= 0f) {
             if (santa != null && snowman != null && santa.visible && snowman.visible) {
-                if (!santa.isDragging && !snowman.isDragging && abs(santa.xDp - snowman.xDp) < 130f) {
+                if (!santa.isDragging && !snowman.isDragging && kotlin.math.abs(santa.xDp - snowman.xDp) < 130f) {
                     nextScene = ActiveScene.SANTA_SNOWMAN_MEETING
                     nextTimer = 3.2f
                 }
             }
             if (nextScene == ActiveScene.NONE && tree != null && reindeer != null && tree.visible && reindeer.visible) {
-                if (!tree.isDragging && !reindeer.isDragging && abs(tree.xDp - reindeer.xDp) < 120f) {
+                if (!tree.isDragging && !reindeer.isDragging && kotlin.math.abs(tree.xDp - reindeer.xDp) < 120f) {
                     nextScene = ActiveScene.TREE_DEER_REUNION
                     nextTimer = 3.0f
                 }
@@ -199,7 +199,6 @@ object ChristmasWorldEngine {
                 )
             }
 
-            // Пока действует реакция на клик — держим позу и реплику
             if (nextTap > 0f) {
                 return@map actor.copy(tapTimerSec = nextTap)
             }
@@ -214,8 +213,8 @@ object ChristmasWorldEngine {
 
             val speed = when (actor.id) {
                 CharacterKind.SANTA -> 48f
-                CharacterKind.SNOWMAN -> 42f
-                CharacterKind.REINDEER -> 68f
+                CharacterKind.SNOWMAN -> 40f
+                CharacterKind.REINDEER -> 70f
                 CharacterKind.TREE -> 0f
             }
 
@@ -223,21 +222,16 @@ object ChristmasWorldEngine {
             var nextX = actor.xDp + dir * speed * deltaSec
             var nextFacing = actor.facingRight
 
-            if (nextX < 20f) {
-                nextX = 20f
+            if (nextX < 24f) {
+                nextX = 24f
                 nextFacing = true
             } else if (nextX > maxX) {
                 nextX = maxX
                 nextFacing = false
-            } else if (randomValue > 0.992f) {
-                nextFacing = !actor.facingRight
             }
 
-            val pose = if (actor.id == CharacterKind.REINDEER && randomValue < 0.25f) {
-                ActorPose.RUN
-            } else {
-                ActorPose.WALK
-            }
+            // Оленёнок всегда плавно бежит, остальные идут шагом — без дёргания
+            val pose = if (actor.id == CharacterKind.REINDEER) ActorPose.RUN else ActorPose.WALK
 
             actor.copy(
                 xDp = nextX,
@@ -287,6 +281,32 @@ object ChristmasWorldEngine {
                     tapTimerSec = 0f
                 )
             }
+        )
+    }
+
+    fun dragGiftBy(world: WorldState, deltaX: Float, deltaY: Float): WorldState {
+        val maxX = (world.screenWidthDp - 90f).coerceAtLeast(100f)
+        val minY = -(world.screenHeightDp - 110f).coerceAtLeast(100f)
+        return world.copy(
+            giftXDp = (world.giftXDp + deltaX).coerceIn(16f, maxX),
+            giftYDp = (world.giftYDp + deltaY).coerceIn(minY, 8f),
+            isGiftDragging = true
+        )
+    }
+
+    fun endGiftDrag(world: WorldState): WorldState = world.copy(isGiftDragging = false)
+
+    fun toggleGift(world: WorldState): WorldState {
+        if (world.giftVisible) {
+            return world.copy(giftVisible = false, isGiftDragging = false)
+        }
+        val tree = world.actors.firstOrNull { it.id == CharacterKind.TREE }
+        val defaultX = ((tree?.xDp ?: (world.screenWidthDp * 0.55f)) - 76f).coerceIn(24f, (world.screenWidthDp - 100f).coerceAtLeast(100f))
+        return world.copy(
+            giftVisible = true,
+            giftXDp = defaultX,
+            giftYDp = 0f,
+            isGiftDragging = false
         )
     }
 
@@ -395,8 +415,6 @@ object ChristmasWorldEngine {
     fun setScaleMultiplier(world: WorldState, multiplier: Float): WorldState {
         return world.copy(scaleMultiplier = multiplier.coerceIn(0.6f, 1.3f))
     }
-
-    fun hideGift(world: WorldState): WorldState = world.copy(giftVisible = false)
 
     fun togglePause(world: WorldState): WorldState = world.copy(isPaused = !world.isPaused)
 
