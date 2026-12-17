@@ -1,5 +1,7 @@
 package com.nadinee.christmasmagic.desktop
 
+import kotlin.math.abs
+
 enum class CharacterKind(val id: String, val displayName: String, val defaultScalePercent: Int) {
     SANTA("santa", "Санта", 100),
     SNOWMAN("snowman", "Снеговик", 90),
@@ -22,13 +24,15 @@ enum class ActiveScene {
     NONE,
     SANTA_SNOWMAN_MEETING,
     TREE_DEER_REUNION,
-    GIFT_DROP
+    GIFT_DROP,
+    KRAMPUS_ABYSS
 }
 
 data class ActorState(
     val id: CharacterKind,
     val xDp: Float,
     val yOffsetDp: Float = 0f,
+    val dodgeYDp: Float = 0f,
     val facingRight: Boolean = true,
     val pose: ActorPose = ActorPose.IDLE,
     val baseHeightDp: Float,
@@ -36,7 +40,20 @@ data class ActorState(
     val speech: String? = null,
     val isDragging: Boolean = false,
     val visible: Boolean = true,
-    val tapTimerSec: Float = 0f
+    val tapTimerSec: Float = 0f,
+    val vxDpPerSec: Float = 0f,
+    val vyDpPerSec: Float = 0f,
+    val eliminatedByKrampus: Boolean = false
+)
+
+data class KrampusEvent(
+    val riftXDp: Float,
+    val riftTopYOffsetDp: Float,
+    val victimIds: List<CharacterKind>,
+    val startXs: Map<CharacterKind, Float>,
+    val startYOffsets: Map<CharacterKind, Float>,
+    val elapsedSec: Float = 0f,
+    val durationSec: Float = 2.6f
 )
 
 data class WorldState(
@@ -56,7 +73,10 @@ data class WorldState(
     val isGiftDragging: Boolean = false,
     val showSnow: Boolean = true,
     val showGarland: Boolean = false,
-    val showIcicles: Boolean = false
+    val showIcicles: Boolean = false,
+    val krampusEvent: KrampusEvent? = null,
+    val krampusWinner: CharacterKind? = null,
+    val krampusWinnerTimerSec: Float = 0f
 )
 
 object ChristmasWorldEngine {
@@ -107,6 +127,10 @@ object ChristmasWorldEngine {
     }
 
     fun step(world: WorldState, deltaSec: Float, randomValue: Float = 0.5f): WorldState {
+        if (world.activeScene == ActiveScene.KRAMPUS_ABYSS) {
+            return stepKrampusAbyss(world, deltaSec)
+        }
+
         if (world.isSleeping) {
             return world.copy(
                 actors = world.actors.map { actor ->
@@ -114,6 +138,7 @@ object ChristmasWorldEngine {
                     val nextTap = (actor.tapTimerSec - deltaSec).coerceAtLeast(0f)
                     actor.copy(
                         pose = ActorPose.SLEEP,
+                        dodgeYDp = moveToward(actor.dodgeYDp, 0f, 90f * deltaSec),
                         tapTimerSec = nextTap,
                         speech = if (nextTap > 0f) actor.speech else "Zzz..."
                     )
@@ -129,7 +154,12 @@ object ChristmasWorldEngine {
                     if (nextTap > 0f) {
                         actor.copy(tapTimerSec = nextTap)
                     } else {
-                        actor.copy(pose = ActorPose.IDLE, tapTimerSec = 0f, speech = null)
+                        actor.copy(
+                            pose = ActorPose.IDLE,
+                            dodgeYDp = moveToward(actor.dodgeYDp, 0f, 90f * deltaSec),
+                            tapTimerSec = 0f,
+                            speech = null
+                        )
                     }
                 }
             )
@@ -151,13 +181,13 @@ object ChristmasWorldEngine {
 
         if (world.autoScenesEnabled && nextScene == ActiveScene.NONE && nextCooldown <= 0f) {
             if (santa != null && snowman != null && santa.visible && snowman.visible) {
-                if (!santa.isDragging && !snowman.isDragging && kotlin.math.abs(santa.xDp - snowman.xDp) < 130f) {
+                if (!santa.isDragging && !snowman.isDragging && abs(santa.xDp - snowman.xDp) < 130f) {
                     nextScene = ActiveScene.SANTA_SNOWMAN_MEETING
                     nextTimer = 3.2f
                 }
             }
             if (nextScene == ActiveScene.NONE && tree != null && reindeer != null && tree.visible && reindeer.visible) {
-                if (!tree.isDragging && !reindeer.isDragging && kotlin.math.abs(tree.xDp - reindeer.xDp) < 120f) {
+                if (!tree.isDragging && !reindeer.isDragging && abs(tree.xDp - reindeer.xDp) < 120f) {
                     nextScene = ActiveScene.TREE_DEER_REUNION
                     nextTimer = 3.0f
                 }
@@ -166,10 +196,35 @@ object ChristmasWorldEngine {
 
         val maxX = (world.screenWidthDp - 140f).coerceAtLeast(160f)
 
+        val targetDodge = mutableMapOf<CharacterKind, Float>()
+        world.actors.forEach { targetDodge[it.id] = 0f }
+        if (nextScene == ActiveScene.NONE) {
+            val visibleActors = world.actors.filter { it.visible && !it.isDragging }
+            for (i in visibleActors.indices) {
+                for (j in i + 1 until visibleActors.size) {
+                    val a = visibleActors[i]
+                    val b = visibleActors[j]
+                    val dx = abs(a.xDp - b.xDp)
+                    val dy = abs(a.yOffsetDp - b.yOffsetDp)
+                    if (dx < 115f && dy < 70f) {
+                        if (a.id != CharacterKind.TREE && b.id != CharacterKind.TREE) {
+                            targetDodge[a.id] = -34f
+                            targetDodge[b.id] = 10f
+                        } else if (a.id == CharacterKind.TREE) {
+                            targetDodge[b.id] = -36f
+                        } else {
+                            targetDodge[a.id] = -36f
+                        }
+                    }
+                }
+            }
+        }
+
         val updatedActors = world.actors.map { actor ->
             if (actor.isDragging || !actor.visible) return@map actor
 
             val nextTap = (actor.tapTimerSec - deltaSec).coerceAtLeast(0f)
+            val smoothDodge = moveToward(actor.dodgeYDp, targetDodge[actor.id] ?: 0f, 110f * deltaSec)
 
             if (nextScene == ActiveScene.SANTA_SNOWMAN_MEETING &&
                 (actor.id == CharacterKind.SANTA || actor.id == CharacterKind.SNOWMAN)
@@ -178,6 +233,7 @@ object ChristmasWorldEngine {
                 return@map actor.copy(
                     pose = ActorPose.WAVE,
                     facingRight = other.xDp > actor.xDp,
+                    dodgeYDp = smoothDodge,
                     speech = if (actor.id == CharacterKind.SANTA) "Хо-хо-хо!" else "С праздником!",
                     tapTimerSec = 0f
                 )
@@ -188,6 +244,7 @@ object ChristmasWorldEngine {
             ) {
                 return@map actor.copy(
                     pose = ActorPose.DANCE,
+                    dodgeYDp = smoothDodge,
                     speech = if (actor.id == CharacterKind.REINDEER) "Ура, ёлочка!" else "Сияем!",
                     tapTimerSec = 0f
                 )
@@ -196,18 +253,20 @@ object ChristmasWorldEngine {
             if (nextScene == ActiveScene.GIFT_DROP) {
                 return@map actor.copy(
                     pose = ActorPose.CELEBRATE,
+                    dodgeYDp = smoothDodge,
                     speech = if (actor.id == CharacterKind.SANTA) "Подарок!" else null,
                     tapTimerSec = 0f
                 )
             }
 
             if (nextTap > 0f) {
-                return@map actor.copy(tapTimerSec = nextTap)
+                return@map actor.copy(tapTimerSec = nextTap, dodgeYDp = smoothDodge)
             }
 
             if (actor.id == CharacterKind.TREE) {
                 return@map actor.copy(
                     pose = ActorPose.IDLE,
+                    dodgeYDp = 0f,
                     speech = null,
                     tapTimerSec = 0f
                 )
@@ -232,11 +291,11 @@ object ChristmasWorldEngine {
                 nextFacing = false
             }
 
-            // Оленёнок всегда плавно бежит, остальные идут шагом — без дёргания
             val pose = if (actor.id == CharacterKind.REINDEER) ActorPose.RUN else ActorPose.WALK
 
             actor.copy(
                 xDp = nextX,
+                dodgeYDp = smoothDodge,
                 facingRight = nextFacing,
                 pose = pose,
                 speech = null,
@@ -250,6 +309,187 @@ object ChristmasWorldEngine {
             sceneTimerSec = nextTimer,
             sceneCooldownSec = nextCooldown
         )
+    }
+
+    private fun stepKrampusAbyss(world: WorldState, deltaSec: Float): WorldState {
+        if (world.krampusWinner != null) {
+            val nextWinTimer = (world.krampusWinnerTimerSec - deltaSec).coerceAtLeast(0f)
+            if (nextWinTimer <= 0f) {
+                return stopScene(world)
+            }
+            return world.copy(
+                krampusWinnerTimerSec = nextWinTimer,
+                actors = world.actors.map { actor ->
+                    if (actor.id == world.krampusWinner) {
+                        actor.copy(
+                            pose = ActorPose.CELEBRATE,
+                            speech = "Я уцелел! Ура!"
+                        )
+                    } else actor
+                }
+            )
+        }
+
+        val existingEvent = world.krampusEvent
+        var nextEvent = existingEvent
+        var updatedActors = world.actors
+        var nextCooldown = (world.sceneCooldownSec - deltaSec).coerceAtLeast(0f)
+
+        if (existingEvent != null) {
+            val nextElapsed = existingEvent.elapsedSec + deltaSec
+            if (nextElapsed >= existingEvent.durationSec) {
+                val victims = existingEvent.victimIds.toSet()
+                updatedActors = updatedActors.map { actor ->
+                    if (actor.id in victims) {
+                        actor.copy(
+                            eliminatedByKrampus = true,
+                            isDragging = false,
+                            speech = null
+                        )
+                    } else actor
+                }
+                nextEvent = null
+                nextCooldown = 0.8f
+
+                val survivors = updatedActors.filter { it.visible && !it.eliminatedByKrampus }
+                if (survivors.size <= 1) {
+                    val winner = survivors.firstOrNull()?.id
+                    if (winner == null) {
+                        return stopScene(world)
+                    }
+                    return world.copy(
+                        actors = updatedActors.map { actor ->
+                            if (actor.id == winner) {
+                                actor.copy(pose = ActorPose.CELEBRATE, speech = "Я уцелел! Ура!")
+                            } else actor
+                        },
+                        krampusEvent = null,
+                        krampusWinner = winner,
+                        krampusWinnerTimerSec = 2.8f,
+                        sceneCooldownSec = 0f
+                    )
+                }
+            } else {
+                val pullProgress = ((nextElapsed - 0.6f) / (existingEvent.durationSec - 0.8f)).coerceIn(0f, 1f)
+                val targetX = existingEvent.riftXDp
+                val targetBottomY = 40f
+                val victimSet = existingEvent.victimIds.toSet()
+                updatedActors = updatedActors.map { actor ->
+                    if (actor.id !in victimSet) return@map actor
+                    val sx = existingEvent.startXs[actor.id] ?: actor.xDp
+                    val sy = existingEvent.startYOffsets[actor.id] ?: actor.yOffsetDp
+                    actor.copy(
+                        xDp = sx + (targetX - sx) * pullProgress * 0.45f,
+                        yOffsetDp = sy + (targetBottomY - sy) * pullProgress,
+                        pose = ActorPose.JUMP,
+                        speech = if (nextElapsed < 1.3f) "Ой, Крампус!" else null
+                    )
+                }
+                nextEvent = existingEvent.copy(elapsedSec = nextElapsed)
+            }
+        }
+
+        val maxX = (world.screenWidthDp - 140f).coerceAtLeast(160f)
+        val minY = -(world.screenHeightDp - 220f).coerceAtLeast(180f)
+        val activeVictims = nextEvent?.victimIds?.toSet() ?: emptySet()
+
+        updatedActors = updatedActors.map { actor ->
+            if (!actor.visible || actor.eliminatedByKrampus || actor.isDragging || actor.id in activeVictims) {
+                return@map actor
+            }
+            var vx = if (abs(actor.vxDpPerSec) < 20f) 140f else actor.vxDpPerSec
+            var vy = if (abs(actor.vyDpPerSec) < 20f) -95f else actor.vyDpPerSec
+
+            var nextX = actor.xDp + vx * deltaSec
+            var nextY = actor.yOffsetDp + vy * deltaSec
+
+            if (nextX < 24f) {
+                nextX = 24f
+                vx = abs(vx)
+            } else if (nextX > maxX) {
+                nextX = maxX
+                vx = -abs(vx)
+            }
+
+            if (nextY < minY) {
+                nextY = minY
+                vy = abs(vy)
+            } else if (nextY > 0f) {
+                nextY = 0f
+                vy = -abs(vy)
+            }
+
+            actor.copy(
+                xDp = nextX,
+                yOffsetDp = nextY,
+                dodgeYDp = 0f,
+                vxDpPerSec = vx,
+                vyDpPerSec = vy,
+                facingRight = vx >= 0f,
+                pose = ActorPose.RUN,
+                speech = null
+            )
+        }
+
+        if (nextEvent == null && nextCooldown <= 0f) {
+            val runners = updatedActors.filter {
+                it.visible && !it.eliminatedByKrampus && !it.isDragging
+            }
+            var collidedPair: Pair<ActorState, ActorState>? = null
+            for (i in runners.indices) {
+                for (j in i + 1 until runners.size) {
+                    val a = runners[i]
+                    val b = runners[j]
+                    if (abs(a.xDp - b.xDp) < 88f && abs(a.yOffsetDp - b.yOffsetDp) < 88f) {
+                        collidedPair = a to b
+                        break
+                    }
+                }
+                if (collidedPair != null) break
+            }
+
+            if (collidedPair != null) {
+                val (a, b) = collidedPair
+                val victims = if (runners.size >= 3) listOf(a, b) else listOf(b)
+                val victimIds = victims.map { it.id }
+                val victimSet = victimIds.toSet()
+                val riftX = (a.xDp + b.xDp) / 2f
+                val riftTopY = ((a.yOffsetDp + b.yOffsetDp) / 2f).coerceAtMost(-40f)
+
+                nextEvent = KrampusEvent(
+                    riftXDp = riftX,
+                    riftTopYOffsetDp = riftTopY,
+                    victimIds = victimIds,
+                    startXs = victims.associate { it.id to it.xDp },
+                    startYOffsets = victims.associate { it.id to it.yOffsetDp }
+                )
+
+                updatedActors = updatedActors.map { actor ->
+                    when {
+                        actor.id in victimSet -> actor.copy(
+                            pose = ActorPose.JUMP,
+                            speech = "Спасите!"
+                        )
+                        runners.size == 2 && actor.id == a.id -> actor.copy(
+                            vxDpPerSec = -actor.vxDpPerSec,
+                            speech = "Фух, успел!"
+                        )
+                        else -> actor
+                    }
+                }
+            }
+        }
+
+        return world.copy(
+            actors = updatedActors,
+            krampusEvent = nextEvent,
+            sceneCooldownSec = nextCooldown
+        )
+    }
+
+    private fun moveToward(current: Float, target: Float, maxDelta: Float): Float {
+        val diff = target - current
+        return if (abs(diff) <= maxDelta) target else current + if (diff > 0f) maxDelta else -maxDelta
     }
 
     fun dragBy(world: WorldState, kind: CharacterKind, deltaX: Float, deltaY: Float): WorldState {
@@ -303,7 +543,8 @@ object ChristmasWorldEngine {
             return world.copy(giftVisible = false, isGiftDragging = false)
         }
         val tree = world.actors.firstOrNull { it.id == CharacterKind.TREE }
-        val defaultX = ((tree?.xDp ?: (world.screenWidthDp * 0.55f)) - 76f).coerceIn(24f, (world.screenWidthDp - 100f).coerceAtLeast(100f))
+        val defaultX = ((tree?.xDp ?: (world.screenWidthDp * 0.55f)) - 76f)
+            .coerceIn(24f, (world.screenWidthDp - 100f).coerceAtLeast(100f))
         return world.copy(
             giftVisible = true,
             giftXDp = defaultX,
@@ -343,6 +584,46 @@ object ChristmasWorldEngine {
             return stopScene(world)
         }
         return when (scene) {
+            ActiveScene.KRAMPUS_ABYSS -> {
+                val ensureAllVisible = world.actors.count { it.visible } < 2
+                val baseVelocities = mapOf(
+                    CharacterKind.SANTA to (145f to -110f),
+                    CharacterKind.SNOWMAN to (-130f to -135f),
+                    CharacterKind.TREE to (120f to 115f),
+                    CharacterKind.REINDEER to (-175f to 95f)
+                )
+                val startHeights = mapOf(
+                    CharacterKind.SANTA to -80f,
+                    CharacterKind.SNOWMAN to -280f,
+                    CharacterKind.TREE to -420f,
+                    CharacterKind.REINDEER to -180f
+                )
+                val minY = -(world.screenHeightDp - 240f).coerceAtLeast(160f)
+                world.copy(
+                    isPaused = false,
+                    isSleeping = false,
+                    activeScene = ActiveScene.KRAMPUS_ABYSS,
+                    sceneTimerSec = 0f,
+                    sceneCooldownSec = 0.6f,
+                    krampusEvent = null,
+                    krampusWinner = null,
+                    krampusWinnerTimerSec = 0f,
+                    actors = world.actors.map { actor ->
+                        val (vx, vy) = baseVelocities[actor.id] ?: (130f to -100f)
+                        val startY = (startHeights[actor.id] ?: -120f).coerceIn(minY, -20f)
+                        actor.copy(
+                            visible = if (ensureAllVisible) true else actor.visible,
+                            eliminatedByKrampus = false,
+                            yOffsetDp = startY,
+                            dodgeYDp = 0f,
+                            vxDpPerSec = vx,
+                            vyDpPerSec = vy,
+                            pose = ActorPose.RUN,
+                            speech = "Крампус рядом!"
+                        )
+                    }
+                )
+            }
             ActiveScene.GIFT_DROP -> {
                 val santa = world.actors.firstOrNull { it.id == CharacterKind.SANTA }
                 world.copy(
@@ -350,6 +631,8 @@ object ChristmasWorldEngine {
                     isSleeping = false,
                     activeScene = ActiveScene.GIFT_DROP,
                     sceneTimerSec = 3.2f,
+                    krampusEvent = null,
+                    krampusWinner = null,
                     giftVisible = true,
                     giftXDp = (santa?.xDp ?: (world.screenWidthDp * 0.4f)) + 30f,
                     giftYDp = 0f
@@ -360,7 +643,9 @@ object ChristmasWorldEngine {
                     isPaused = false,
                     isSleeping = false,
                     activeScene = scene,
-                    sceneTimerSec = 3.2f
+                    sceneTimerSec = 3.2f,
+                    krampusEvent = null,
+                    krampusWinner = null
                 )
             }
             ActiveScene.NONE -> stopScene(world)
@@ -372,9 +657,20 @@ object ChristmasWorldEngine {
             activeScene = ActiveScene.NONE,
             sceneTimerSec = 0f,
             sceneCooldownSec = 12f,
+            krampusEvent = null,
+            krampusWinner = null,
+            krampusWinnerTimerSec = 0f,
             actors = world.actors.map { actor ->
                 actor.copy(
-                    pose = if (world.isSleeping) ActorPose.SLEEP else ActorPose.IDLE,
+                    eliminatedByKrampus = false,
+                    yOffsetDp = 0f,
+                    dodgeYDp = 0f,
+                    pose = when {
+                        world.isSleeping -> ActorPose.SLEEP
+                        actor.id == CharacterKind.TREE -> ActorPose.IDLE
+                        actor.id == CharacterKind.REINDEER -> ActorPose.RUN
+                        else -> ActorPose.WALK
+                    },
                     speech = if (world.isSleeping) "Zzz..." else null
                 )
             }
@@ -396,8 +692,12 @@ object ChristmasWorldEngine {
             isSleeping = nextSleeping,
             activeScene = if (nextSleeping) ActiveScene.NONE else world.activeScene,
             sceneTimerSec = if (nextSleeping) 0f else world.sceneTimerSec,
+            krampusEvent = if (nextSleeping) null else world.krampusEvent,
+            krampusWinner = if (nextSleeping) null else world.krampusWinner,
             actors = world.actors.map { actor ->
                 actor.copy(
+                    eliminatedByKrampus = if (nextSleeping) false else actor.eliminatedByKrampus,
+                    yOffsetDp = if (nextSleeping) 0f else actor.yOffsetDp,
                     pose = if (nextSleeping) ActorPose.SLEEP else ActorPose.IDLE,
                     speech = if (nextSleeping) "Zzz..." else null,
                     tapTimerSec = 0f
@@ -421,6 +721,7 @@ object ChristmasWorldEngine {
     fun togglePause(world: WorldState): WorldState = world.copy(isPaused = !world.isPaused)
 
     fun toggleSnow(world: WorldState): WorldState = world.copy(showSnow = !world.showSnow)
+
     fun toggleGarland(world: WorldState): WorldState = world.copy(showGarland = !world.showGarland)
 
     fun toggleIcicles(world: WorldState): WorldState = world.copy(showIcicles = !world.showIcicles)

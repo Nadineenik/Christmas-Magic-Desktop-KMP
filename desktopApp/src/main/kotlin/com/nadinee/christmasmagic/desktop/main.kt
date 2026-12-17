@@ -20,6 +20,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
@@ -28,6 +29,7 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.scale
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.toComposeImageBitmap
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
@@ -63,6 +65,9 @@ private val StarlightGold = Color(0xFFF5B841)
 private val CozyGinger = Color(0xFFB67845)
 private val IceBlue = Color(0xFF7CC6E8)
 private val FrostTint = Color(0xFFEAF6FC)
+private val AbyssDark = Color(0xFF150A14)
+private val AbyssViolet = Color(0xFF4A1842)
+private val KrampusFur = Color(0xFF2B1917)
 
 private data class SnowflakeParticle(
     var xDp: Float,
@@ -126,7 +131,7 @@ private fun DesktopOverlayContent(
     var dockXDp by remember { mutableStateOf((screenWidthDp - 410f).coerceAtLeast(20f)) }
     var dockYDp by remember { mutableStateOf(44f) }
     var dockWidthDp by remember { mutableStateOf(390f) }
-    var dockHeightDp by remember { mutableStateOf(270f) }
+    var dockHeightDp by remember { mutableStateOf(295f) }
     var dockCollapsed by remember { mutableStateOf(false) }
     var isDockDragged by remember { mutableStateOf(false) }
 
@@ -186,12 +191,12 @@ private fun DesktopOverlayContent(
             val cy = cursor.y
 
             val overActor = world.actors.any { actor ->
-                if (!actor.visible) return@any false
+                if (!actor.visible || actor.eliminatedByKrampus) return@any false
                 val h = actor.baseHeightDp * world.scaleMultiplier
                 val w = h * (240f / 280f)
                 val left = actor.xDp - 8f
                 val right = actor.xDp + w + 8f
-                val bottom = screenHeightDp - 4f + actor.yOffsetDp + 8f
+                val bottom = screenHeightDp - 4f + actor.yOffsetDp + actor.dodgeYDp + 8f
                 val top = bottom - h - 48f
                 cx in left..right && cy in top..bottom
             }
@@ -232,15 +237,22 @@ private fun DesktopOverlayContent(
             }
         }
 
-        // Опциональные сосульки и гирлянда по краям экрана (клик сквозь них проходит свободно)
+        // Сосульки и гирлянда
         if (world.showIcicles || world.showGarland) {
             Canvas(modifier = Modifier.fillMaxSize()) {
-                if (world.showIcicles) {
-                    drawScreenIcicles(totalTimeSec)
-                }
-                if (world.showGarland) {
-                    drawScreenGarland(totalTimeSec)
-                }
+                if (world.showIcicles) drawScreenIcicles(totalTimeSec)
+                if (world.showGarland) drawScreenGarland(totalTimeSec)
+            }
+        }
+
+        // Разлом в бездну на месте столкновения (до низа экрана)
+        world.krampusEvent?.let { event ->
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                drawAbyssRift(
+                    event = event,
+                    screenHeightDp = screenHeightDp,
+                    scaleMultiplier = world.scaleMultiplier
+                )
             }
         }
 
@@ -271,19 +283,43 @@ private fun DesktopOverlayContent(
             )
         }
 
-        // Персонажи
-        world.actors.filter { it.visible }.forEach { actor ->
+        // Персонажи (отсортированы по глубине yOffsetDp + dodgeYDp для естественного обхода)
+        val activeKrampus = world.krampusEvent
+        val visibleOrderedActors = world.actors
+            .filter { it.visible && !it.eliminatedByKrampus }
+            .sortedBy { it.yOffsetDp + it.dodgeYDp }
+
+        visibleOrderedActors.forEach { actor ->
             val primarySheet = getBitmap(sheetFileName(actor.id, actor.pose))
                 ?: getBitmap(sheetFileName(actor.id, ActorPose.IDLE))
             val scaledHeightDp = actor.baseHeightDp * world.scaleMultiplier
             val widthDp = scaledHeightDp * (240f / 280f)
 
+            // Если Крампус прямо сейчас затягивает этого персонажа — уменьшаем и растворяем его в разломе
+            val isBeingCaptured = activeKrampus != null && actor.id in activeKrampus.victimIds
+            val captureShrink = if (isBeingCaptured && activeKrampus != null) {
+                val p = ((activeKrampus.elapsedSec - 0.8f) / (activeKrampus.durationSec - 1.0f)).coerceIn(0f, 1f)
+                1f - 0.82f * p
+            } else 1f
+            val captureAlpha = if (isBeingCaptured && activeKrampus != null) {
+                val p = ((activeKrampus.elapsedSec - 1.2f) / (activeKrampus.durationSec - 1.4f)).coerceIn(0f, 1f)
+                1f - p
+            } else 1f
+
             Box(
                 modifier = Modifier
                     .align(Alignment.BottomStart)
-                    .offset(x = actor.xDp.dp, y = (-4f + actor.yOffsetDp).dp)
+                    .offset(
+                        x = actor.xDp.dp,
+                        y = (-4f + actor.yOffsetDp + actor.dodgeYDp).dp
+                    )
                     .width(widthDp.dp)
-                    .height((scaledHeightDp + 48f).dp),
+                    .height((scaledHeightDp + 48f).dp)
+                    .graphicsLayer(
+                        scaleX = captureShrink,
+                        scaleY = captureShrink,
+                        alpha = captureAlpha
+                    ),
                 contentAlignment = Alignment.BottomCenter
             ) {
                 actor.speech?.let { phrase ->
@@ -345,6 +381,17 @@ private fun DesktopOverlayContent(
                         )
                     }
                 }
+            }
+        }
+
+        // Сам Крампус и передняя кромка разлома (рисуется поверх жертв, чтобы лапы схватывали их)
+        world.krampusEvent?.let { event ->
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                drawKrampusHandsAndFigure(
+                    event = event,
+                    screenHeightDp = screenHeightDp,
+                    scaleMultiplier = world.scaleMultiplier
+                )
             }
         }
 
@@ -416,7 +463,7 @@ private fun StorybookControlDock(
         modifier = Modifier
             .offset(x = dockXDp.dp, y = dockYDp.dp)
             .onSizeChanged { onSizeMeasured(it.width, it.height) }
-            .widthIn(min = if (collapsed) 220.dp else 360.dp, max = 410.dp)
+            .widthIn(min = if (collapsed) 220.dp else 365.dp, max = 420.dp)
     ) {
         Column {
             Row(
@@ -485,8 +532,21 @@ private fun StorybookControlDock(
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                     modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)
                 ) {
+                    // Блок 1: Персонажи (с пометкой "выбыл", если Крампус утащил)
                     Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                        SectionCaption("ПЕРСОНАЖИ")
+                        val aliveCount = world.actors.count { it.visible && !it.eliminatedByKrampus }
+                        val winner = world.krampusWinner
+                        val caption = if (world.activeScene == ActiveScene.KRAMPUS_ABYSS) {
+                            if (winner != null) {
+                                "ПЕРСОНАЖИ · ПОБЕДИТЕЛЬ: ${winner.displayName.uppercase()}"
+                            } else {
+                                "ПЕРСОНАЖИ · ОСТАЛОСЬ В ИГРЕ: $aliveCount"
+                            }
+                        } else {
+                            "ПЕРСОНАЖИ"
+                        }
+                        SectionCaption(caption)
+
                         Row(
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                             modifier = Modifier.fillMaxWidth()
@@ -500,15 +560,21 @@ private fun StorybookControlDock(
                                 }
                                 CharacterPill(
                                     label = actor.id.displayName,
-                                    active = actor.visible,
+                                    active = actor.visible && !actor.eliminatedByKrampus,
+                                    eliminated = actor.eliminatedByKrampus,
                                     dotColor = dotColor,
                                     modifier = Modifier.weight(1f),
-                                    onClick = { onToggleActor(actor.id) }
+                                    onClick = {
+                                        if (!actor.eliminatedByKrampus) {
+                                            onToggleActor(actor.id)
+                                        }
+                                    }
                                 )
                             }
                         }
                     }
 
+                    // Блок 2: Поведение
                     Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
                         SectionCaption("ПОВЕДЕНИЕ")
                         Row(
@@ -542,6 +608,7 @@ private fun StorybookControlDock(
                         }
                     }
 
+                    // Блок 3: Украшения экрана
                     Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
                         SectionCaption("УКРАШЕНИЯ ЭКРАНА")
                         Row(
@@ -575,6 +642,7 @@ private fun StorybookControlDock(
                         }
                     }
 
+                    // Размер
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -612,11 +680,11 @@ private fun StorybookControlDock(
                         )
                     }
 
+                    // Блок 4: Сценки
                     Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
                         SectionCaption("СЦЕНКИ")
                         Row(
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             ActionPill(
@@ -624,6 +692,7 @@ private fun StorybookControlDock(
                                 active = world.activeScene == ActiveScene.SANTA_SNOWMAN_MEETING,
                                 activeBg = StarlightGold,
                                 activeFg = DeepInk,
+                                modifier = Modifier.weight(1f),
                                 onClick = { onTriggerScene(ActiveScene.SANTA_SNOWMAN_MEETING) }
                             )
                             ActionPill(
@@ -631,20 +700,36 @@ private fun StorybookControlDock(
                                 active = world.activeScene == ActiveScene.TREE_DEER_REUNION,
                                 activeBg = StarlightGold,
                                 activeFg = DeepInk,
+                                modifier = Modifier.weight(1.1f),
                                 onClick = { onTriggerScene(ActiveScene.TREE_DEER_REUNION) }
                             )
                             ActionPill(
                                 label = "Ура!",
                                 active = world.activeScene == ActiveScene.GIFT_DROP,
-                                activeBg = CrimsonRibbon,
+                                activeBg = PineLeaf,
                                 activeFg = Color.White,
+                                modifier = Modifier.weight(0.75f),
                                 onClick = { onTriggerScene(ActiveScene.GIFT_DROP) }
+                            )
+                        }
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            ActionPill(
+                                label = if (world.activeScene == ActiveScene.KRAMPUS_ABYSS) "Крампус! ✓" else "Крампус!",
+                                active = world.activeScene == ActiveScene.KRAMPUS_ABYSS,
+                                activeBg = AbyssViolet,
+                                activeFg = Color.White,
+                                modifier = Modifier.weight(1.2f),
+                                onClick = { onTriggerScene(ActiveScene.KRAMPUS_ABYSS) }
                             )
                             ActionPill(
                                 label = if (world.autoScenesEnabled) "Авто ✓" else "Авто",
                                 active = world.autoScenesEnabled,
                                 activeBg = PineLeaf,
                                 activeFg = Color.White,
+                                modifier = Modifier.weight(0.8f),
                                 onClick = onToggleAutoScenes
                             )
                             if (world.activeScene != ActiveScene.NONE) {
@@ -653,6 +738,7 @@ private fun StorybookControlDock(
                                     active = true,
                                     activeBg = CrimsonRibbon,
                                     activeFg = Color.White,
+                                    modifier = Modifier.weight(0.7f),
                                     onClick = onStopScene
                                 )
                             }
@@ -703,35 +789,70 @@ private fun HeaderButton(
 private fun CharacterPill(
     label: String,
     active: Boolean,
+    eliminated: Boolean,
     dotColor: Color,
     modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
     Surface(
-        color = if (active) DeepInk else SoftCreamChip,
+        color = when {
+            eliminated -> Color(0xFFF6E4E4)
+            active -> DeepInk
+            else -> SoftCreamChip
+        },
         shape = RoundedCornerShape(10.dp),
-        border = BorderStroke(1.dp, if (active) DeepInk else CardDivider),
-        modifier = modifier.clickable(onClick = onClick)
+        border = BorderStroke(
+            1.dp,
+            when {
+                eliminated -> CrimsonRibbon.copy(alpha = 0.65f)
+                active -> DeepInk
+                else -> CardDivider
+            }
+        ),
+        modifier = modifier.clickable(enabled = !eliminated, onClick = onClick)
     ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.Center,
-            modifier = Modifier.padding(horizontal = 6.dp, vertical = 6.dp)
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center,
+            modifier = Modifier.padding(horizontal = 4.dp, vertical = 5.dp)
         ) {
-            Box(
-                modifier = Modifier
-                    .size(7.dp)
-                    .clip(CircleShape)
-                    .background(if (active) dotColor else CardDivider)
-            )
-            Spacer(modifier = Modifier.width(5.dp))
-            Text(
-                text = label,
-                color = if (active) Color.White else MutedInk,
-                fontSize = 11.sp,
-                fontWeight = FontWeight.Bold,
-                maxLines = 1
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.Center
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(7.dp)
+                        .clip(CircleShape)
+                        .background(
+                            when {
+                                eliminated -> CrimsonRibbon
+                                active -> dotColor
+                                else -> CardDivider
+                            }
+                        )
+                )
+                Spacer(modifier = Modifier.width(4.dp))
+                Text(
+                    text = label,
+                    color = when {
+                        eliminated -> CrimsonRibbon
+                        active -> Color.White
+                        else -> MutedInk
+                    },
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1
+                )
+            }
+            if (eliminated) {
+                Text(
+                    text = "выбыл",
+                    color = CrimsonRibbon,
+                    fontSize = 9.sp,
+                    fontWeight = FontWeight.Bold
+                )
+            }
         }
     }
 }
@@ -753,7 +874,7 @@ private fun ActionPill(
     ) {
         Box(
             contentAlignment = Alignment.Center,
-            modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp)
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)
         ) {
             Text(
                 text = label,
@@ -766,17 +887,180 @@ private fun ActionPill(
     }
 }
 
+private fun DrawScope.drawAbyssRift(
+    event: KrampusEvent,
+    screenHeightDp: Float,
+    scaleMultiplier: Float
+) {
+    val openFactor = when {
+        event.elapsedSec < 0.45f -> (event.elapsedSec / 0.45f).coerceIn(0f, 1f)
+        event.elapsedSec > event.durationSec - 0.45f -> ((event.durationSec - event.elapsedSec) / 0.45f).coerceIn(0f, 1f)
+        else -> 1f
+    }
+
+    val halfActorW = 90.dp.toPx() * scaleMultiplier
+    val cx = (event.riftXDp.dp.toPx() + halfActorW).coerceIn(60.dp.toPx(), size.width - 60.dp.toPx())
+    val collisionBottomY = (screenHeightDp + event.riftTopYOffsetDp - 35f).dp.toPx()
+        .coerceIn(80.dp.toPx(), size.height - 90.dp.toPx())
+    val bottomY = size.height
+    val maxHalfWidth = 52.dp.toPx() * openFactor
+
+    val steps = 12
+    val leftPoints = mutableListOf<Offset>()
+    val rightPoints = mutableListOf<Offset>()
+
+    for (i in 0..steps) {
+        val p = i / steps.toFloat()
+        val y = collisionBottomY + (bottomY - collisionBottomY) * p
+        val zig = if (i % 2 == 0) 10.dp.toPx() else -12.dp.toPx()
+        val widthAtP = maxHalfWidth * (0.25f + 0.85f * p)
+        leftPoints.add(Offset(cx - widthAtP + zig * 0.4f, y))
+        rightPoints.add(Offset(cx + widthAtP + zig * 0.4f, y))
+    }
+
+    val riftPath = Path().apply {
+        moveTo(cx, collisionBottomY - 12.dp.toPx() * openFactor)
+        leftPoints.forEach { lineTo(it.x, it.y) }
+        rightPoints.reversed().forEach { lineTo(it.x, it.y) }
+        close()
+    }
+
+    // Ореол разлома
+    drawPath(
+        path = riftPath,
+        color = CrimsonRibbon.copy(alpha = 0.55f * openFactor),
+        style = Stroke(width = 14.dp.toPx(), join = StrokeJoin.Round)
+    )
+    // Тёмная бездна внутри
+    drawPath(path = riftPath, color = AbyssDark.copy(alpha = 0.94f * openFactor))
+    drawPath(
+        path = riftPath,
+        color = AbyssViolet.copy(alpha = 0.7f * openFactor),
+        style = Stroke(width = 3.dp.toPx(), join = StrokeJoin.Round)
+    )
+}
+
+private fun DrawScope.drawKrampusHandsAndFigure(
+    event: KrampusEvent,
+    screenHeightDp: Float,
+    scaleMultiplier: Float
+) {
+    val t = event.elapsedSec
+    if (t < 0.25f || t > event.durationSec - 0.2f) return
+
+    val emerge = when {
+        t < 0.85f -> ((t - 0.25f) / 0.6f).coerceIn(0f, 1f)
+        t > event.durationSec - 0.9f -> ((event.durationSec - 0.2f - t) / 0.7f).coerceIn(0f, 1f)
+        else -> 1f
+    }
+
+    val halfActorW = 90.dp.toPx() * scaleMultiplier
+    val cx = (event.riftXDp.dp.toPx() + halfActorW).coerceIn(60.dp.toPx(), size.width - 60.dp.toPx())
+    val collisionY = (screenHeightDp + event.riftTopYOffsetDp - 20f).dp.toPx()
+        .coerceIn(90.dp.toPx(), size.height - 90.dp.toPx())
+
+    val pullOffset = if (t > 0.9f) {
+        val pullP = ((t - 0.9f) / (event.durationSec - 1.1f)).coerceIn(0f, 1f)
+        pullP * (size.height - collisionY) * 0.55f
+    } else 0f
+
+    val ky = collisionY + 54.dp.toPx() * (1f - emerge) + pullOffset
+    val s = 1.dp.toPx() * (0.75f + 0.25f * emerge)
+
+    // Рога Крампуса
+    val leftHorn = Path().apply {
+        moveTo(cx - 14 * s, ky - 28 * s)
+        lineTo(cx - 32 * s, ky - 62 * s)
+        lineTo(cx - 18 * s, ky - 68 * s)
+        lineTo(cx - 6 * s, ky - 34 * s)
+        close()
+    }
+    val rightHorn = Path().apply {
+        moveTo(cx + 14 * s, ky - 28 * s)
+        lineTo(cx + 32 * s, ky - 62 * s)
+        lineTo(cx + 18 * s, ky - 68 * s)
+        lineTo(cx + 6 * s, ky - 34 * s)
+        close()
+    }
+    drawPath(leftHorn, color = DeepInk)
+    drawPath(rightHorn, color = DeepInk)
+
+    // Лохматые плечи и голова Крампуса
+    drawOval(
+        color = KrampusFur,
+        topLeft = Offset(cx - 36 * s, ky - 8 * s),
+        size = Size(72 * s, 50 * s)
+    )
+    drawCircle(
+        color = KrampusFur,
+        radius = 25 * s,
+        center = Offset(cx, ky - 16 * s)
+    )
+    drawCircle(
+        color = DeepInk,
+        radius = 25 * s,
+        center = Offset(cx, ky - 16 * s),
+        style = Stroke(width = 2.5f * s)
+    )
+
+    // Светящиеся жёлто-золотые глаза и ухмылка
+    drawCircle(color = StarlightGold, radius = 4.2f * s, center = Offset(cx - 9 * s, ky - 20 * s))
+    drawCircle(color = StarlightGold, radius = 4.2f * s, center = Offset(cx + 9 * s, ky - 20 * s))
+    drawCircle(color = DeepInk, radius = 1.6f * s, center = Offset(cx - 9 * s, ky - 20 * s))
+    drawCircle(color = DeepInk, radius = 1.6f * s, center = Offset(cx + 9 * s, ky - 20 * s))
+
+    val grin = Path().apply {
+        moveTo(cx - 11 * s, ky - 8 * s)
+        lineTo(cx, ky - 2 * s)
+        lineTo(cx + 11 * s, ky - 8 * s)
+    }
+    drawPath(grin, color = CrimsonRibbon, style = Stroke(width = 2.4f * s, cap = StrokeCap.Round))
+
+    // Длинные когтистые лапы, тянущиеся вверх
+    val reachY = ky - 58 * s * emerge
+    drawLine(
+        color = KrampusFur,
+        start = Offset(cx - 28 * s, ky + 6 * s),
+        end = Offset(cx - 40 * s, reachY),
+        strokeWidth = 9 * s,
+        cap = StrokeCap.Round
+    )
+    drawLine(
+        color = KrampusFur,
+        start = Offset(cx + 28 * s, ky + 6 * s),
+        end = Offset(cx + 40 * s, reachY),
+        strokeWidth = 9 * s,
+        cap = StrokeCap.Round
+    )
+    // Когти
+    for (c in -1..1) {
+        drawLine(
+            color = CreamyCard,
+            start = Offset(cx - 40 * s + c * 4 * s, reachY),
+            end = Offset(cx - 42 * s + c * 5 * s, reachY - 9 * s),
+            strokeWidth = 2 * s,
+            cap = StrokeCap.Round
+        )
+        drawLine(
+            color = CreamyCard,
+            start = Offset(cx + 40 * s + c * 4 * s, reachY),
+            end = Offset(cx + 42 * s + c * 5 * s, reachY - 9 * s),
+            strokeWidth = 2 * s,
+            cap = StrokeCap.Round
+        )
+    }
+}
+
 private fun DrawScope.drawScreenIcicles(timeSec: Float) {
     val heights = floatArrayOf(22f, 40f, 16f, 48f, 28f, 20f, 44f, 26f, 34f)
     val stepPx = 28.dp.toPx()
     val topCapPx = 7.dp.toPx()
     val strokePx = 1.2.dp.toPx()
 
-    // Мягкий снежный ободок вдоль самого верха экрана
     drawRect(
         color = Color(0xFFFAF8F4).copy(alpha = 0.85f),
         topLeft = Offset.Zero,
-        size = androidx.compose.ui.geometry.Size(size.width, topCapPx)
+        size = Size(size.width, topCapPx)
     )
 
     var x = 14.dp.toPx()
@@ -806,7 +1090,6 @@ private fun DrawScope.drawScreenIcicles(timeSec: Float) {
             cap = StrokeCap.Round
         )
 
-        // Лёгкий блик на некоторых сосульках
         if (idx % 4 == 1) {
             val glint = 0.4f + 0.6f * sin(timeSec * 2.2f + idx).coerceIn(0f, 1f)
             drawCircle(
@@ -828,7 +1111,6 @@ private fun DrawScope.drawScreenGarland(timeSec: Float) {
     val cordStroke = 4.2.dp.toPx()
     val outlineStroke = 1.2.dp.toPx()
 
-    // Верхняя гирлянда от левого до правого края
     val swagCount = (size.width / swagWidthPx).roundToInt().coerceAtLeast(4)
     val actualSwagW = size.width / swagCount
     var bulbIdx = 0
@@ -863,7 +1145,6 @@ private fun DrawScope.drawScreenGarland(timeSec: Float) {
         }
     }
 
-    // Боковые свисающие гирлянды (верхние 35% левого и правого краёв)
     val sideHeight = (size.height * 0.34f).coerceAtLeast(180.dp.toPx())
     val sideSwags = 2
     val eachSideH = sideHeight / sideSwags
