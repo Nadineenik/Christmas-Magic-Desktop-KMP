@@ -37,7 +37,8 @@ data class ActorState(
     val scalePercent: Int,
     val speech: String? = null,
     val isDragging: Boolean = false,
-    val visible: Boolean = true
+    val visible: Boolean = true,
+    val tapTimerSec: Float = 0f
 )
 
 data class WorldState(
@@ -49,6 +50,8 @@ data class WorldState(
     val scaleMultiplier: Float = 1.0f,
     val activeScene: ActiveScene = ActiveScene.NONE,
     val sceneTimerSec: Float = 0f,
+    val sceneCooldownSec: Float = 0f,
+    val autoScenesEnabled: Boolean = false,
     val giftVisible: Boolean = false,
     val giftXDp: Float = 0f,
     val giftYDp: Float = 0f,
@@ -105,8 +108,13 @@ object ChristmasWorldEngine {
         if (world.isSleeping) {
             return world.copy(
                 actors = world.actors.map { actor ->
-                    if (actor.isDragging) actor
-                    else actor.copy(pose = ActorPose.SLEEP, speech = "Zzz...")
+                    if (actor.isDragging) return@map actor
+                    val nextTap = (actor.tapTimerSec - deltaSec).coerceAtLeast(0f)
+                    actor.copy(
+                        pose = ActorPose.SLEEP,
+                        tapTimerSec = nextTap,
+                        speech = if (nextTap > 0f) actor.speech else "Zzz..."
+                    )
                 }
             )
         }
@@ -114,17 +122,24 @@ object ChristmasWorldEngine {
         if (world.isPaused) {
             return world.copy(
                 actors = world.actors.map { actor ->
-                    if (actor.isDragging) actor else actor.copy(pose = ActorPose.IDLE)
+                    if (actor.isDragging) return@map actor
+                    val nextTap = (actor.tapTimerSec - deltaSec).coerceAtLeast(0f)
+                    if (nextTap > 0f) {
+                        actor.copy(tapTimerSec = nextTap)
+                    } else {
+                        actor.copy(pose = ActorPose.IDLE, tapTimerSec = 0f, speech = null)
+                    }
                 }
             )
         }
 
         var nextScene = world.activeScene
         var nextTimer = (world.sceneTimerSec - deltaSec).coerceAtLeast(0f)
-        var nextGiftVisible = world.giftVisible
+        var nextCooldown = (world.sceneCooldownSec - deltaSec).coerceAtLeast(0f)
 
         if (nextScene != ActiveScene.NONE && nextTimer <= 0f) {
             nextScene = ActiveScene.NONE
+            nextCooldown = 12f
         }
 
         val santa = world.actors.firstOrNull { it.id == CharacterKind.SANTA }
@@ -132,23 +147,18 @@ object ChristmasWorldEngine {
         val tree = world.actors.firstOrNull { it.id == CharacterKind.TREE }
         val reindeer = world.actors.firstOrNull { it.id == CharacterKind.REINDEER }
 
-        if (nextScene == ActiveScene.NONE &&
-            santa != null && snowman != null &&
-            santa.visible && snowman.visible
-        ) {
-            if (!santa.isDragging && !snowman.isDragging && abs(santa.xDp - snowman.xDp) < 130f) {
-                nextScene = ActiveScene.SANTA_SNOWMAN_MEETING
-                nextTimer = 3.2f
+        if (world.autoScenesEnabled && nextScene == ActiveScene.NONE && nextCooldown <= 0f) {
+            if (santa != null && snowman != null && santa.visible && snowman.visible) {
+                if (!santa.isDragging && !snowman.isDragging && abs(santa.xDp - snowman.xDp) < 130f) {
+                    nextScene = ActiveScene.SANTA_SNOWMAN_MEETING
+                    nextTimer = 3.2f
+                }
             }
-        }
-
-        if (nextScene == ActiveScene.NONE &&
-            tree != null && reindeer != null &&
-            tree.visible && reindeer.visible
-        ) {
-            if (!tree.isDragging && !reindeer.isDragging && abs(tree.xDp - reindeer.xDp) < 120f) {
-                nextScene = ActiveScene.TREE_DEER_REUNION
-                nextTimer = 3.0f
+            if (nextScene == ActiveScene.NONE && tree != null && reindeer != null && tree.visible && reindeer.visible) {
+                if (!tree.isDragging && !reindeer.isDragging && abs(tree.xDp - reindeer.xDp) < 120f) {
+                    nextScene = ActiveScene.TREE_DEER_REUNION
+                    nextTimer = 3.0f
+                }
             }
         }
 
@@ -157,6 +167,8 @@ object ChristmasWorldEngine {
         val updatedActors = world.actors.map { actor ->
             if (actor.isDragging || !actor.visible) return@map actor
 
+            val nextTap = (actor.tapTimerSec - deltaSec).coerceAtLeast(0f)
+
             if (nextScene == ActiveScene.SANTA_SNOWMAN_MEETING &&
                 (actor.id == CharacterKind.SANTA || actor.id == CharacterKind.SNOWMAN)
             ) {
@@ -164,7 +176,8 @@ object ChristmasWorldEngine {
                 return@map actor.copy(
                     pose = ActorPose.WAVE,
                     facingRight = other.xDp > actor.xDp,
-                    speech = if (actor.id == CharacterKind.SANTA) "Хо-хо-хо!" else "С праздником!"
+                    speech = if (actor.id == CharacterKind.SANTA) "Хо-хо-хо!" else "С праздником!",
+                    tapTimerSec = 0f
                 )
             }
 
@@ -173,21 +186,29 @@ object ChristmasWorldEngine {
             ) {
                 return@map actor.copy(
                     pose = ActorPose.DANCE,
-                    speech = if (actor.id == CharacterKind.REINDEER) "Ура, ёлочка!" else "Сияем!"
+                    speech = if (actor.id == CharacterKind.REINDEER) "Ура, ёлочка!" else "Сияем!",
+                    tapTimerSec = 0f
                 )
             }
 
             if (nextScene == ActiveScene.GIFT_DROP) {
                 return@map actor.copy(
                     pose = ActorPose.CELEBRATE,
-                    speech = if (actor.id == CharacterKind.SANTA) "Подарок!" else null
+                    speech = if (actor.id == CharacterKind.SANTA) "Подарок!" else null,
+                    tapTimerSec = 0f
                 )
+            }
+
+            // Пока действует реакция на клик — держим позу и реплику
+            if (nextTap > 0f) {
+                return@map actor.copy(tapTimerSec = nextTap)
             }
 
             if (actor.id == CharacterKind.TREE) {
                 return@map actor.copy(
                     pose = ActorPose.IDLE,
-                    speech = null
+                    speech = null,
+                    tapTimerSec = 0f
                 )
             }
 
@@ -222,7 +243,8 @@ object ChristmasWorldEngine {
                 xDp = nextX,
                 facingRight = nextFacing,
                 pose = pose,
-                speech = null
+                speech = null,
+                tapTimerSec = 0f
             )
         }
 
@@ -230,7 +252,7 @@ object ChristmasWorldEngine {
             actors = updatedActors,
             activeScene = nextScene,
             sceneTimerSec = nextTimer,
-            giftVisible = nextGiftVisible
+            sceneCooldownSec = nextCooldown
         )
     }
 
@@ -247,7 +269,8 @@ object ChristmasWorldEngine {
                     yOffsetDp = newY,
                     isDragging = true,
                     pose = ActorPose.JUMP,
-                    speech = "Ой-ой!"
+                    speech = "Ой-ой!",
+                    tapTimerSec = 0f
                 )
             }
         )
@@ -260,7 +283,8 @@ object ChristmasWorldEngine {
                 else actor.copy(
                     isDragging = false,
                     pose = if (world.isSleeping) ActorPose.SLEEP else ActorPose.IDLE,
-                    speech = if (world.isSleeping) "Zzz..." else null
+                    speech = if (world.isSleeping) "Zzz..." else null,
+                    tapTimerSec = 0f
                 )
             }
         )
@@ -271,10 +295,15 @@ object ChristmasWorldEngine {
             actors = world.actors.map { actor ->
                 if (actor.id != kind) actor
                 else if (world.isSleeping) {
-                    actor.copy(pose = ActorPose.SLEEP, speech = "Тсс... сплю")
+                    actor.copy(
+                        pose = ActorPose.SLEEP,
+                        speech = "Тсс... сплю",
+                        tapTimerSec = 2.0f
+                    )
                 } else {
                     actor.copy(
                         pose = ActorPose.WAVE,
+                        tapTimerSec = 2.4f,
                         speech = when (kind) {
                             CharacterKind.SANTA -> "Хо-хо-хо!"
                             CharacterKind.SNOWMAN -> "Привет!"
@@ -288,6 +317,9 @@ object ChristmasWorldEngine {
     }
 
     fun triggerScene(world: WorldState, scene: ActiveScene): WorldState {
+        if (scene != ActiveScene.GIFT_DROP && world.activeScene == scene) {
+            return stopScene(world)
+        }
         return when (scene) {
             ActiveScene.GIFT_DROP -> {
                 val santa = world.actors.firstOrNull { it.id == CharacterKind.SANTA }
@@ -309,7 +341,30 @@ object ChristmasWorldEngine {
                     sceneTimerSec = 3.2f
                 )
             }
-            ActiveScene.NONE -> world.copy(activeScene = ActiveScene.NONE, sceneTimerSec = 0f)
+            ActiveScene.NONE -> stopScene(world)
+        }
+    }
+
+    fun stopScene(world: WorldState): WorldState {
+        return world.copy(
+            activeScene = ActiveScene.NONE,
+            sceneTimerSec = 0f,
+            sceneCooldownSec = 12f,
+            actors = world.actors.map { actor ->
+                actor.copy(
+                    pose = if (world.isSleeping) ActorPose.SLEEP else ActorPose.IDLE,
+                    speech = if (world.isSleeping) "Zzz..." else null
+                )
+            }
+        )
+    }
+
+    fun toggleAutoScenes(world: WorldState): WorldState {
+        val next = !world.autoScenesEnabled
+        return if (!next) {
+            stopScene(world).copy(autoScenesEnabled = false)
+        } else {
+            world.copy(autoScenesEnabled = true, sceneCooldownSec = 0f)
         }
     }
 
@@ -322,7 +377,8 @@ object ChristmasWorldEngine {
             actors = world.actors.map { actor ->
                 actor.copy(
                     pose = if (nextSleeping) ActorPose.SLEEP else ActorPose.IDLE,
-                    speech = if (nextSleeping) "Zzz..." else null
+                    speech = if (nextSleeping) "Zzz..." else null,
+                    tapTimerSec = 0f
                 )
             }
         )

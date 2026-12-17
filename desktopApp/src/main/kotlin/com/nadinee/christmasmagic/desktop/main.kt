@@ -107,11 +107,10 @@ private fun DesktopOverlayContent(
     var frameIndex by remember { mutableStateOf(0) }
     var totalTimeSec by remember { mutableStateOf(0f) }
 
-    // Позиция и состояние сворачивания панели управления
-    var dockXDp by remember { mutableStateOf((screenWidthDp - 430f).coerceAtLeast(20f)) }
+    var dockXDp by remember { mutableStateOf((screenWidthDp - 450f).coerceAtLeast(20f)) }
     var dockYDp by remember { mutableStateOf(20f) }
-    var dockWidthDp by remember { mutableStateOf(400f) }
-    var dockHeightDp by remember { mutableStateOf(160f) }
+    var dockWidthDp by remember { mutableStateOf(420f) }
+    var dockHeightDp by remember { mutableStateOf(165f) }
     var dockCollapsed by remember { mutableStateOf(false) }
     var isDockDragged by remember { mutableStateOf(false) }
 
@@ -137,7 +136,6 @@ private fun DesktopOverlayContent(
         }
     }
 
-    // Движение мира, снежинок и покадровая анимация
     LaunchedEffect(Unit) {
         var tick = 0
         while (true) {
@@ -160,10 +158,9 @@ private fun DesktopOverlayContent(
         }
     }
 
-    // Автоматический клик-сквозь-окно в Windows 10
     LaunchedEffect(awtWindow) {
         while (true) {
-            delay(35L)
+            delay(30L)
             val cursor = WindowsOverlayHelper.getCursorInWindow(awtWindow)
             if (cursor == null) {
                 WindowsOverlayHelper.setClickThrough(awtWindow, true)
@@ -176,10 +173,10 @@ private fun DesktopOverlayContent(
                 if (!actor.visible) return@any false
                 val h = actor.baseHeightDp * world.scaleMultiplier
                 val w = h * (240f / 280f)
-                val left = actor.xDp
-                val right = actor.xDp + w
-                val bottom = screenHeightDp - 4f + actor.yOffsetDp
-                val top = bottom - h - 40f
+                val left = actor.xDp - 8f
+                val right = actor.xDp + w + 8f
+                val bottom = screenHeightDp - 4f + actor.yOffsetDp + 8f
+                val top = bottom - h - 48f
                 cx in left..right && cy in top..bottom
             }
 
@@ -192,7 +189,6 @@ private fun DesktopOverlayContent(
     }
 
     Box(modifier = Modifier.fillMaxSize()) {
-        // Мягкий снегопад на фоне
         if (world.showSnow && snowBitmap != null) {
             Canvas(modifier = Modifier.fillMaxSize()) {
                 snowflakes.forEach { flake ->
@@ -210,7 +206,6 @@ private fun DesktopOverlayContent(
             }
         }
 
-        // Подарок, если вызван
         if (world.giftVisible && giftBitmap != null) {
             Image(
                 bitmap = giftBitmap,
@@ -222,7 +217,6 @@ private fun DesktopOverlayContent(
             )
         }
 
-        // Персонажи (только видимые)
         world.actors.filter { it.visible }.forEach { actor ->
             val primarySheet = getBitmap(sheetFileName(actor.id, actor.pose))
                 ?: getBitmap(sheetFileName(actor.id, ActorPose.IDLE))
@@ -300,7 +294,6 @@ private fun DesktopOverlayContent(
             }
         }
 
-        // Красивая перетаскиваемая и сворачиваемая панель управления
         StorybookControlDock(
             world = world,
             collapsed = dockCollapsed,
@@ -328,6 +321,8 @@ private fun DesktopOverlayContent(
                 world = ChristmasWorldEngine.setScaleMultiplier(world, world.scaleMultiplier + delta)
             },
             onTriggerScene = { world = ChristmasWorldEngine.triggerScene(world, it) },
+            onStopScene = { world = ChristmasWorldEngine.stopScene(world) },
+            onToggleAutoScenes = { world = ChristmasWorldEngine.toggleAutoScenes(world) },
             onHideGift = { world = ChristmasWorldEngine.hideGift(world) },
             onExit = onExit
         )
@@ -350,6 +345,8 @@ private fun StorybookControlDock(
     onToggleSnow: () -> Unit,
     onScaleDelta: (Float) -> Unit,
     onTriggerScene: (ActiveScene) -> Unit,
+    onStopScene: () -> Unit,
+    onToggleAutoScenes: () -> Unit,
     onHideGift: () -> Unit,
     onExit: () -> Unit
 ) {
@@ -361,10 +358,9 @@ private fun StorybookControlDock(
         modifier = Modifier
             .offset(x = dockXDp.dp, y = dockYDp.dp)
             .onSizeChanged { onSizeMeasured(it.width, it.height) }
-            .widthIn(min = if (collapsed) 210.dp else 360.dp, max = 430.dp)
+            .widthIn(min = if (collapsed) 210.dp else 380.dp, max = 460.dp)
     ) {
         Column {
-            // Шапка панели — за неё удобно перетаскивать по экрану
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -414,7 +410,6 @@ private fun StorybookControlDock(
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier.padding(10.dp)
                 ) {
-                    // Ряд 1: Вкл/выкл персонажей
                     Row(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalAlignment = Alignment.CenterVertically
@@ -429,7 +424,6 @@ private fun StorybookControlDock(
                         }
                     }
 
-                    // Ряд 2: Действия + Размер
                     Row(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalAlignment = Alignment.CenterVertically
@@ -455,7 +449,6 @@ private fun StorybookControlDock(
 
                         Spacer(modifier = Modifier.weight(1f))
 
-                        // Изменение размера (- / % / +)
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -491,7 +484,6 @@ private fun StorybookControlDock(
                         }
                     }
 
-                    // Ряд 3: Быстрые сценки
                     Row(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalAlignment = Alignment.CenterVertically
@@ -516,6 +508,20 @@ private fun StorybookControlDock(
                             activeBg = CrimsonRibbon,
                             onClick = { onTriggerScene(ActiveScene.GIFT_DROP) }
                         )
+                        DockChip(
+                            label = if (world.autoScenesEnabled) "Авто ✓" else "Авто",
+                            active = world.autoScenesEnabled,
+                            activeBg = PineLeaf,
+                            onClick = onToggleAutoScenes
+                        )
+                        if (world.activeScene != ActiveScene.NONE) {
+                            DockChip(
+                                label = "Стоп",
+                                active = true,
+                                activeBg = CrimsonRibbon,
+                                onClick = onStopScene
+                            )
+                        }
                         if (world.giftVisible) {
                             DockChip(
                                 label = "Убрать дар",
