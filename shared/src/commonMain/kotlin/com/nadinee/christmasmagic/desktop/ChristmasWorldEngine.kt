@@ -54,7 +54,9 @@ data class WorldState(
     val giftXDp: Float = 0f,
     val giftYDp: Float = 0f,
     val isGiftDragging: Boolean = false,
-    val showSnow: Boolean = true
+    val showSnow: Boolean = true,
+    val showGarland: Boolean = false,
+    val showIcicles: Boolean = false
 )
 
 object ChristmasWorldEngine {
@@ -419,4 +421,7 @@ object ChristmasWorldEngine {
     fun togglePause(world: WorldState): WorldState = world.copy(isPaused = !world.isPaused)
 
     fun toggleSnow(world: WorldState): WorldState = world.copy(showSnow = !world.showSnow)
+    fun toggleGarland(world: WorldState): WorldState = world.copy(showGarland = !world.showGarland)
+
+    fun toggleIcicles(world: WorldState): WorldState = world.copy(showIcicles = !world.showIcicles)
 }

@@ -19,8 +19,14 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.toComposeImageBitmap
 import androidx.compose.ui.input.pointer.pointerInput
@@ -55,6 +61,8 @@ private val CardDivider = Color(0xFFE6D8C3)
 private val PineLeaf = Color(0xFF5D823A)
 private val StarlightGold = Color(0xFFF5B841)
 private val CozyGinger = Color(0xFFB67845)
+private val IceBlue = Color(0xFF7CC6E8)
+private val FrostTint = Color(0xFFEAF6FC)
 
 private data class SnowflakeParticle(
     var xDp: Float,
@@ -116,9 +124,9 @@ private fun DesktopOverlayContent(
     var totalTimeSec by remember { mutableStateOf(0f) }
 
     var dockXDp by remember { mutableStateOf((screenWidthDp - 410f).coerceAtLeast(20f)) }
-    var dockYDp by remember { mutableStateOf(24f) }
-    var dockWidthDp by remember { mutableStateOf(380f) }
-    var dockHeightDp by remember { mutableStateOf(240f) }
+    var dockYDp by remember { mutableStateOf(44f) }
+    var dockWidthDp by remember { mutableStateOf(390f) }
+    var dockHeightDp by remember { mutableStateOf(270f) }
     var dockCollapsed by remember { mutableStateOf(false) }
     var isDockDragged by remember { mutableStateOf(false) }
 
@@ -151,7 +159,6 @@ private fun DesktopOverlayContent(
             tick++
             totalTimeSec += 0.033f
             world = ChristmasWorldEngine.step(world, deltaSec = 0.033f)
-            // Плавный ритм 5 кадров/сек (~200 мс), как в Node.js-версии
             if (tick % 6 == 0) {
                 frameIndex = (frameIndex + 1) % 4
             }
@@ -207,6 +214,7 @@ private fun DesktopOverlayContent(
     }
 
     Box(modifier = Modifier.fillMaxSize()) {
+        // Снег
         if (world.showSnow && snowBitmap != null) {
             Canvas(modifier = Modifier.fillMaxSize()) {
                 snowflakes.forEach { flake ->
@@ -224,7 +232,19 @@ private fun DesktopOverlayContent(
             }
         }
 
-        // Подарок теперь можно свободно перетаскивать по экрану
+        // Опциональные сосульки и гирлянда по краям экрана (клик сквозь них проходит свободно)
+        if (world.showIcicles || world.showGarland) {
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                if (world.showIcicles) {
+                    drawScreenIcicles(totalTimeSec)
+                }
+                if (world.showGarland) {
+                    drawScreenGarland(totalTimeSec)
+                }
+            }
+        }
+
+        // Подарок
         if (world.giftVisible && giftBitmap != null) {
             val giftSize = (70f * world.scaleMultiplier).coerceIn(44f, 96f)
             Image(
@@ -251,6 +271,7 @@ private fun DesktopOverlayContent(
             )
         }
 
+        // Персонажи
         world.actors.filter { it.visible }.forEach { actor ->
             val primarySheet = getBitmap(sheetFileName(actor.id, actor.pose))
                 ?: getBitmap(sheetFileName(actor.id, ActorPose.IDLE))
@@ -350,6 +371,8 @@ private fun DesktopOverlayContent(
             onTogglePause = { world = ChristmasWorldEngine.togglePause(world) },
             onToggleSleep = { world = ChristmasWorldEngine.toggleSleep(world) },
             onToggleSnow = { world = ChristmasWorldEngine.toggleSnow(world) },
+            onToggleGarland = { world = ChristmasWorldEngine.toggleGarland(world) },
+            onToggleIcicles = { world = ChristmasWorldEngine.toggleIcicles(world) },
             onToggleGift = { world = ChristmasWorldEngine.toggleGift(world) },
             onScaleChange = { newScale ->
                 world = ChristmasWorldEngine.setScaleMultiplier(world, newScale)
@@ -376,6 +399,8 @@ private fun StorybookControlDock(
     onTogglePause: () -> Unit,
     onToggleSleep: () -> Unit,
     onToggleSnow: () -> Unit,
+    onToggleGarland: () -> Unit,
+    onToggleIcicles: () -> Unit,
     onToggleGift: () -> Unit,
     onScaleChange: (Float) -> Unit,
     onTriggerScene: (ActiveScene) -> Unit,
@@ -394,7 +419,6 @@ private fun StorybookControlDock(
             .widthIn(min = if (collapsed) 220.dp else 360.dp, max = 410.dp)
     ) {
         Column {
-            // Сказочная шапка панели — перетаскивается мышкой
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -461,7 +485,6 @@ private fun StorybookControlDock(
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                     modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)
                 ) {
-                    // Блок 1: Персонажи
                     Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
                         SectionCaption("ПЕРСОНАЖИ")
                         Row(
@@ -486,9 +509,8 @@ private fun StorybookControlDock(
                         }
                     }
 
-                    // Блок 2: Поведение и подарки
                     Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                        SectionCaption("ПОВЕДЕНИЕ И ЭФФЕКТЫ")
+                        SectionCaption("ПОВЕДЕНИЕ")
                         Row(
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                             modifier = Modifier.fillMaxWidth()
@@ -510,25 +532,49 @@ private fun StorybookControlDock(
                                 onClick = onToggleSleep
                             )
                             ActionPill(
-                                label = "Снег",
-                                active = world.showSnow,
-                                activeBg = StarlightGold,
-                                activeFg = DeepInk,
-                                modifier = Modifier.weight(0.8f),
-                                onClick = onToggleSnow
-                            )
-                            ActionPill(
                                 label = "Подарок",
                                 active = world.giftVisible,
                                 activeBg = PineLeaf,
                                 activeFg = Color.White,
-                                modifier = Modifier.weight(0.95f),
+                                modifier = Modifier.weight(1f),
                                 onClick = onToggleGift
                             )
                         }
                     }
 
-                    // Блок 3: Плавный ползунок размера
+                    Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                        SectionCaption("УКРАШЕНИЯ ЭКРАНА")
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            ActionPill(
+                                label = "Снег",
+                                active = world.showSnow,
+                                activeBg = StarlightGold,
+                                activeFg = DeepInk,
+                                modifier = Modifier.weight(1f),
+                                onClick = onToggleSnow
+                            )
+                            ActionPill(
+                                label = "Гирлянда",
+                                active = world.showGarland,
+                                activeBg = CrimsonRibbon,
+                                activeFg = Color.White,
+                                modifier = Modifier.weight(1f),
+                                onClick = onToggleGarland
+                            )
+                            ActionPill(
+                                label = "Сосульки",
+                                active = world.showIcicles,
+                                activeBg = IceBlue,
+                                activeFg = DeepInk,
+                                modifier = Modifier.weight(1f),
+                                onClick = onToggleIcicles
+                            )
+                        }
+                    }
+
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -566,7 +612,6 @@ private fun StorybookControlDock(
                         )
                     }
 
-                    // Блок 4: Сценки
                     Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
                         SectionCaption("СЦЕНКИ")
                         Row(
@@ -721,7 +766,172 @@ private fun ActionPill(
     }
 }
 
-private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawSpriteFrame(
+private fun DrawScope.drawScreenIcicles(timeSec: Float) {
+    val heights = floatArrayOf(22f, 40f, 16f, 48f, 28f, 20f, 44f, 26f, 34f)
+    val stepPx = 28.dp.toPx()
+    val topCapPx = 7.dp.toPx()
+    val strokePx = 1.2.dp.toPx()
+
+    // Мягкий снежный ободок вдоль самого верха экрана
+    drawRect(
+        color = Color(0xFFFAF8F4).copy(alpha = 0.85f),
+        topLeft = Offset.Zero,
+        size = androidx.compose.ui.geometry.Size(size.width, topCapPx)
+    )
+
+    var x = 14.dp.toPx()
+    var idx = 0
+    while (x < size.width) {
+        val hPx = heights[idx % heights.size].dp.toPx()
+        val halfW = (6.5f + (idx % 3) * 1.8f).dp.toPx()
+        val path = Path().apply {
+            moveTo(x - halfW, 0f)
+            lineTo(x - halfW * 0.34f, hPx * 0.72f)
+            lineTo(x, hPx)
+            lineTo(x + halfW * 0.34f, hPx * 0.72f)
+            lineTo(x + halfW, 0f)
+            close()
+        }
+        drawPath(path = path, color = FrostTint.copy(alpha = 0.82f))
+        drawPath(
+            path = path,
+            color = DeepInk.copy(alpha = 0.28f),
+            style = Stroke(width = strokePx, join = StrokeJoin.Round)
+        )
+        drawLine(
+            color = Color.White.copy(alpha = 0.78f),
+            start = Offset(x - halfW * 0.28f, 3.dp.toPx()),
+            end = Offset(x - halfW * 0.08f, hPx * 0.65f),
+            strokeWidth = 1.4.dp.toPx(),
+            cap = StrokeCap.Round
+        )
+
+        // Лёгкий блик на некоторых сосульках
+        if (idx % 4 == 1) {
+            val glint = 0.4f + 0.6f * sin(timeSec * 2.2f + idx).coerceIn(0f, 1f)
+            drawCircle(
+                color = Color.White.copy(alpha = 0.7f * glint),
+                radius = 2.dp.toPx(),
+                center = Offset(x, hPx * 0.85f)
+            )
+        }
+
+        x += stepPx
+        idx++
+    }
+}
+
+private fun DrawScope.drawScreenGarland(timeSec: Float) {
+    val bulbColors = listOf(CrimsonRibbon, StarlightGold, IceBlue, CozyGinger)
+    val swagWidthPx = 128.dp.toPx()
+    val sagPx = 22.dp.toPx()
+    val cordStroke = 4.2.dp.toPx()
+    val outlineStroke = 1.2.dp.toPx()
+
+    // Верхняя гирлянда от левого до правого края
+    val swagCount = (size.width / swagWidthPx).roundToInt().coerceAtLeast(4)
+    val actualSwagW = size.width / swagCount
+    var bulbIdx = 0
+
+    for (s in 0 until swagCount) {
+        val x0 = s * actualSwagW
+        val x1 = x0 + actualSwagW
+        val cordPath = Path()
+        for (step in 0..10) {
+            val p = step / 10f
+            val px = x0 + (x1 - x0) * p
+            val py = 4.dp.toPx() + sagPx * 4f * p * (1f - p)
+            if (step == 0) cordPath.moveTo(px, py) else cordPath.lineTo(px, py)
+        }
+        drawPath(
+            path = cordPath,
+            color = PineLeaf,
+            style = Stroke(width = cordStroke, cap = StrokeCap.Round, join = StrokeJoin.Round)
+        )
+
+        for (b in 1..4) {
+            val p = b / 5f
+            val bx = x0 + (x1 - x0) * p
+            val by = 4.dp.toPx() + sagPx * 4f * p * (1f - p) + 4.dp.toPx()
+            drawTwinklingBulb(
+                center = Offset(bx, by),
+                color = bulbColors[bulbIdx % bulbColors.size],
+                pulse = 0.55f + 0.45f * sin(timeSec * 3.1f + bulbIdx * 1.4f),
+                outlineWidth = outlineStroke
+            )
+            bulbIdx++
+        }
+    }
+
+    // Боковые свисающие гирлянды (верхние 35% левого и правого краёв)
+    val sideHeight = (size.height * 0.34f).coerceAtLeast(180.dp.toPx())
+    val sideSwags = 2
+    val eachSideH = sideHeight / sideSwags
+
+    listOf(true, false).forEach { isLeft ->
+        for (s in 0 until sideSwags) {
+            val y0 = s * eachSideH
+            val y1 = y0 + eachSideH
+            val path = Path()
+            for (step in 0..10) {
+                val p = step / 10f
+                val inset = 5.dp.toPx() + 14.dp.toPx() * 4f * p * (1f - p)
+                val px = if (isLeft) inset else size.width - inset
+                val py = y0 + (y1 - y0) * p
+                if (step == 0) path.moveTo(px, py) else path.lineTo(px, py)
+            }
+            drawPath(
+                path = path,
+                color = PineLeaf,
+                style = Stroke(width = cordStroke, cap = StrokeCap.Round, join = StrokeJoin.Round)
+            )
+            for (b in 1..3) {
+                val p = b / 4f
+                val inset = 8.dp.toPx() + 14.dp.toPx() * 4f * p * (1f - p)
+                val bx = if (isLeft) inset else size.width - inset
+                val by = y0 + (y1 - y0) * p
+                drawTwinklingBulb(
+                    center = Offset(bx, by),
+                    color = bulbColors[bulbIdx % bulbColors.size],
+                    pulse = 0.55f + 0.45f * sin(timeSec * 3.1f + bulbIdx * 1.4f),
+                    outlineWidth = outlineStroke
+                )
+                bulbIdx++
+            }
+        }
+    }
+}
+
+private fun DrawScope.drawTwinklingBulb(
+    center: Offset,
+    color: Color,
+    pulse: Float,
+    outlineWidth: Float
+) {
+    drawCircle(
+        color = color.copy(alpha = 0.28f * pulse),
+        radius = 10.dp.toPx(),
+        center = center
+    )
+    drawCircle(
+        color = color.copy(alpha = 0.72f + 0.28f * pulse),
+        radius = 4.6.dp.toPx(),
+        center = center
+    )
+    drawCircle(
+        color = DeepInk.copy(alpha = 0.7f),
+        radius = 4.6.dp.toPx(),
+        center = center,
+        style = Stroke(width = outlineWidth)
+    )
+    drawCircle(
+        color = Color.White.copy(alpha = 0.85f),
+        radius = 1.4.dp.toPx(),
+        center = Offset(center.x - 1.4.dp.toPx(), center.y - 1.4.dp.toPx())
+    )
+}
+
+private fun DrawScope.drawSpriteFrame(
     bitmap: ImageBitmap,
     frameIndex: Int,
     flipHorizontal: Boolean
