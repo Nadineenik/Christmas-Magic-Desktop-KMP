@@ -320,7 +320,7 @@ private fun DesktopOverlayContent(
                         drawSpriteFrame(
                             bitmap = primarySheet,
                             frameIndex = frameIndex,
-                            flipHorizontal = !actor.facingRight
+                            flipHorizontal = if (actor.id == CharacterKind.SANTA) actor.facingRight else !actor.facingRight
                         )
                     }
                 }
