@@ -1,0 +1,348 @@
+package com.nadinee.christmasmagic.desktop
+
+import kotlin.math.abs
+
+enum class CharacterKind(val id: String, val displayName: String, val defaultScalePercent: Int) {
+    SANTA("santa", "Санта", 100),
+    SNOWMAN("snowman", "Снеговик", 90),
+    TREE("tree", "Ёлочка", 80),
+    REINDEER("reindeer", "Оленёнок", 75)
+}
+
+enum class ActorPose(val suffix: String) {
+    IDLE("idle"),
+    WALK("walk"),
+    RUN("run"),
+    WAVE("wave"),
+    JUMP("jump"),
+    DANCE("dance"),
+    CELEBRATE("celebrate"),
+    SLEEP("sleep")
+}
+
+enum class ActiveScene {
+    NONE,
+    SANTA_SNOWMAN_MEETING,
+    TREE_DEER_REUNION,
+    GIFT_DROP
+}
+
+data class ActorState(
+    val id: CharacterKind,
+    val xDp: Float,
+    val yOffsetDp: Float = 0f,
+    val facingRight: Boolean = true,
+    val pose: ActorPose = ActorPose.IDLE,
+    val baseHeightDp: Float,
+    val scalePercent: Int,
+    val speech: String? = null,
+    val isDragging: Boolean = false,
+    val visible: Boolean = true
+)
+
+data class WorldState(
+    val actors: List<ActorState>,
+    val screenWidthDp: Float,
+    val screenHeightDp: Float = 1080f,
+    val isPaused: Boolean = false,
+    val isSleeping: Boolean = false,
+    val scaleMultiplier: Float = 1.0f,
+    val activeScene: ActiveScene = ActiveScene.NONE,
+    val sceneTimerSec: Float = 0f,
+    val giftVisible: Boolean = false,
+    val giftXDp: Float = 0f,
+    val giftYDp: Float = 0f,
+    val showSnow: Boolean = true
+)
+
+object ChristmasWorldEngine {
+
+    fun createInitialWorld(screenWidthDp: Float, screenHeightDp: Float = 1080f): WorldState {
+        val safeW = screenWidthDp.coerceAtLeast(800f)
+        val safeH = screenHeightDp.coerceAtLeast(600f)
+        val actors = listOf(
+            ActorState(
+                id = CharacterKind.SANTA,
+                xDp = safeW * 0.14f,
+                facingRight = true,
+                pose = ActorPose.WALK,
+                baseHeightDp = 210f,
+                scalePercent = 100
+            ),
+            ActorState(
+                id = CharacterKind.SNOWMAN,
+                xDp = safeW * 0.34f,
+                facingRight = false,
+                pose = ActorPose.WALK,
+                baseHeightDp = 189f,
+                scalePercent = 90
+            ),
+            ActorState(
+                id = CharacterKind.TREE,
+                xDp = safeW * 0.62f,
+                facingRight = true,
+                pose = ActorPose.IDLE,
+                baseHeightDp = 168f,
+                scalePercent = 80
+            ),
+            ActorState(
+                id = CharacterKind.REINDEER,
+                xDp = safeW * 0.78f,
+                facingRight = false,
+                pose = ActorPose.WALK,
+                baseHeightDp = 158f,
+                scalePercent = 75
+            )
+        )
+        return WorldState(
+            actors = actors,
+            screenWidthDp = safeW,
+            screenHeightDp = safeH
+        )
+    }
+
+    fun step(world: WorldState, deltaSec: Float, randomValue: Float = 0.5f): WorldState {
+        if (world.isSleeping) {
+            return world.copy(
+                actors = world.actors.map { actor ->
+                    if (actor.isDragging) actor
+                    else actor.copy(pose = ActorPose.SLEEP, speech = "Zzz...")
+                }
+            )
+        }
+
+        if (world.isPaused) {
+            return world.copy(
+                actors = world.actors.map { actor ->
+                    if (actor.isDragging) actor else actor.copy(pose = ActorPose.IDLE)
+                }
+            )
+        }
+
+        var nextScene = world.activeScene
+        var nextTimer = (world.sceneTimerSec - deltaSec).coerceAtLeast(0f)
+        var nextGiftVisible = world.giftVisible
+
+        if (nextScene != ActiveScene.NONE && nextTimer <= 0f) {
+            nextScene = ActiveScene.NONE
+        }
+
+        val santa = world.actors.firstOrNull { it.id == CharacterKind.SANTA }
+        val snowman = world.actors.firstOrNull { it.id == CharacterKind.SNOWMAN }
+        val tree = world.actors.firstOrNull { it.id == CharacterKind.TREE }
+        val reindeer = world.actors.firstOrNull { it.id == CharacterKind.REINDEER }
+
+        if (nextScene == ActiveScene.NONE &&
+            santa != null && snowman != null &&
+            santa.visible && snowman.visible
+        ) {
+            if (!santa.isDragging && !snowman.isDragging && abs(santa.xDp - snowman.xDp) < 130f) {
+                nextScene = ActiveScene.SANTA_SNOWMAN_MEETING
+                nextTimer = 3.2f
+            }
+        }
+
+        if (nextScene == ActiveScene.NONE &&
+            tree != null && reindeer != null &&
+            tree.visible && reindeer.visible
+        ) {
+            if (!tree.isDragging && !reindeer.isDragging && abs(tree.xDp - reindeer.xDp) < 120f) {
+                nextScene = ActiveScene.TREE_DEER_REUNION
+                nextTimer = 3.0f
+            }
+        }
+
+        val maxX = (world.screenWidthDp - 140f).coerceAtLeast(160f)
+
+        val updatedActors = world.actors.map { actor ->
+            if (actor.isDragging || !actor.visible) return@map actor
+
+            if (nextScene == ActiveScene.SANTA_SNOWMAN_MEETING &&
+                (actor.id == CharacterKind.SANTA || actor.id == CharacterKind.SNOWMAN)
+            ) {
+                val other = if (actor.id == CharacterKind.SANTA) snowman!! else santa!!
+                return@map actor.copy(
+                    pose = ActorPose.WAVE,
+                    facingRight = other.xDp > actor.xDp,
+                    speech = if (actor.id == CharacterKind.SANTA) "Хо-хо-хо!" else "С праздником!"
+                )
+            }
+
+            if (nextScene == ActiveScene.TREE_DEER_REUNION &&
+                (actor.id == CharacterKind.TREE || actor.id == CharacterKind.REINDEER)
+            ) {
+                return@map actor.copy(
+                    pose = ActorPose.DANCE,
+                    speech = if (actor.id == CharacterKind.REINDEER) "Ура, ёлочка!" else "Сияем!"
+                )
+            }
+
+            if (nextScene == ActiveScene.GIFT_DROP) {
+                return@map actor.copy(
+                    pose = ActorPose.CELEBRATE,
+                    speech = if (actor.id == CharacterKind.SANTA) "Подарок!" else null
+                )
+            }
+
+            if (actor.id == CharacterKind.TREE) {
+                return@map actor.copy(
+                    pose = ActorPose.IDLE,
+                    speech = null
+                )
+            }
+
+            val speed = when (actor.id) {
+                CharacterKind.SANTA -> 48f
+                CharacterKind.SNOWMAN -> 42f
+                CharacterKind.REINDEER -> 68f
+                CharacterKind.TREE -> 0f
+            }
+
+            val dir = if (actor.facingRight) 1f else -1f
+            var nextX = actor.xDp + dir * speed * deltaSec
+            var nextFacing = actor.facingRight
+
+            if (nextX < 20f) {
+                nextX = 20f
+                nextFacing = true
+            } else if (nextX > maxX) {
+                nextX = maxX
+                nextFacing = false
+            } else if (randomValue > 0.992f) {
+                nextFacing = !actor.facingRight
+            }
+
+            val pose = if (actor.id == CharacterKind.REINDEER && randomValue < 0.25f) {
+                ActorPose.RUN
+            } else {
+                ActorPose.WALK
+            }
+
+            actor.copy(
+                xDp = nextX,
+                facingRight = nextFacing,
+                pose = pose,
+                speech = null
+            )
+        }
+
+        return world.copy(
+            actors = updatedActors,
+            activeScene = nextScene,
+            sceneTimerSec = nextTimer,
+            giftVisible = nextGiftVisible
+        )
+    }
+
+    fun dragBy(world: WorldState, kind: CharacterKind, deltaX: Float, deltaY: Float): WorldState {
+        val maxX = (world.screenWidthDp - 120f).coerceAtLeast(100f)
+        val minY = -(world.screenHeightDp - 140f).coerceAtLeast(140f)
+        return world.copy(
+            actors = world.actors.map { actor ->
+                if (actor.id != kind) return@map actor
+                val newX = (actor.xDp + deltaX).coerceIn(16f, maxX)
+                val newY = (actor.yOffsetDp + deltaY).coerceIn(minY, 10f)
+                actor.copy(
+                    xDp = newX,
+                    yOffsetDp = newY,
+                    isDragging = true,
+                    pose = ActorPose.JUMP,
+                    speech = "Ой-ой!"
+                )
+            }
+        )
+    }
+
+    fun endDrag(world: WorldState, kind: CharacterKind): WorldState {
+        return world.copy(
+            actors = world.actors.map { actor ->
+                if (actor.id != kind) actor
+                else actor.copy(
+                    isDragging = false,
+                    pose = if (world.isSleeping) ActorPose.SLEEP else ActorPose.IDLE,
+                    speech = if (world.isSleeping) "Zzz..." else null
+                )
+            }
+        )
+    }
+
+    fun onCharacterTapped(world: WorldState, kind: CharacterKind): WorldState {
+        return world.copy(
+            actors = world.actors.map { actor ->
+                if (actor.id != kind) actor
+                else if (world.isSleeping) {
+                    actor.copy(pose = ActorPose.SLEEP, speech = "Тсс... сплю")
+                } else {
+                    actor.copy(
+                        pose = ActorPose.WAVE,
+                        speech = when (kind) {
+                            CharacterKind.SANTA -> "Хо-хо-хо!"
+                            CharacterKind.SNOWMAN -> "Привет!"
+                            CharacterKind.TREE -> "Блеск!"
+                            CharacterKind.REINDEER -> "Скок-поскок!"
+                        }
+                    )
+                }
+            }
+        )
+    }
+
+    fun triggerScene(world: WorldState, scene: ActiveScene): WorldState {
+        return when (scene) {
+            ActiveScene.GIFT_DROP -> {
+                val santa = world.actors.firstOrNull { it.id == CharacterKind.SANTA }
+                world.copy(
+                    isPaused = false,
+                    isSleeping = false,
+                    activeScene = ActiveScene.GIFT_DROP,
+                    sceneTimerSec = 3.2f,
+                    giftVisible = true,
+                    giftXDp = (santa?.xDp ?: (world.screenWidthDp * 0.4f)) + 30f,
+                    giftYDp = 0f
+                )
+            }
+            ActiveScene.SANTA_SNOWMAN_MEETING, ActiveScene.TREE_DEER_REUNION -> {
+                world.copy(
+                    isPaused = false,
+                    isSleeping = false,
+                    activeScene = scene,
+                    sceneTimerSec = 3.2f
+                )
+            }
+            ActiveScene.NONE -> world.copy(activeScene = ActiveScene.NONE, sceneTimerSec = 0f)
+        }
+    }
+
+    fun toggleSleep(world: WorldState): WorldState {
+        val nextSleeping = !world.isSleeping
+        return world.copy(
+            isSleeping = nextSleeping,
+            activeScene = if (nextSleeping) ActiveScene.NONE else world.activeScene,
+            sceneTimerSec = if (nextSleeping) 0f else world.sceneTimerSec,
+            actors = world.actors.map { actor ->
+                actor.copy(
+                    pose = if (nextSleeping) ActorPose.SLEEP else ActorPose.IDLE,
+                    speech = if (nextSleeping) "Zzz..." else null
+                )
+            }
+        )
+    }
+
+    fun toggleActorVisibility(world: WorldState, kind: CharacterKind): WorldState {
+        return world.copy(
+            actors = world.actors.map { actor ->
+                if (actor.id == kind) actor.copy(visible = !actor.visible) else actor
+            }
+        )
+    }
+
+    fun setScaleMultiplier(world: WorldState, multiplier: Float): WorldState {
+        return world.copy(scaleMultiplier = multiplier.coerceIn(0.6f, 1.3f))
+    }
+
+    fun hideGift(world: WorldState): WorldState = world.copy(giftVisible = false)
+
+    fun togglePause(world: WorldState): WorldState = world.copy(isPaused = !world.isPaused)
+
+    fun toggleSnow(world: WorldState): WorldState = world.copy(showSnow = !world.showSnow)
+}
