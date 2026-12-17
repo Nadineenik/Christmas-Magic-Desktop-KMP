@@ -455,10 +455,13 @@ private fun DesktopOverlayContent(
                             )
                         }
                 ) {
-                    drawGrinchCharacter(
-                        grinch = grinch,
+                    drawGrinchVisual(
+                        facingRight = grinch.facingRight,
+                        hasLoot = grinch.stolenTree || grinch.stolenGift || grinch.stolenGarland,
+                        isHappy = grinch.phase == GrinchPhase.RETURNING || grinch.calledFriends,
                         frameIndex = frameIndex,
-                        timeSec = totalTimeSec
+                        timeSec = totalTimeSec,
+                        getBitmap = ::getBitmap
                     )
                 }
             }
@@ -470,7 +473,8 @@ private fun DesktopOverlayContent(
                 drawKrampusHandsAndFigure(
                     event = event,
                     screenHeightDp = screenHeightDp,
-                    scaleMultiplier = world.scaleMultiplier
+                    scaleMultiplier = world.scaleMultiplier,
+                    getBitmap = ::getBitmap
                 )
             }
         }
@@ -1028,11 +1032,75 @@ private fun ActionPill(
     }
 }
 
-private fun DrawScope.drawGrinchCharacter(
-    grinch: GrinchState,
+private fun DrawScope.drawStripOrPortrait(
+    bitmap: ImageBitmap,
     frameIndex: Int,
-    timeSec: Float
+    topLeftX: Float,
+    topLeftY: Float,
+    drawWidthPx: Float,
+    drawHeightPx: Float,
+    flipHorizontal: Boolean = false,
+    alpha: Float = 1f
 ) {
+    val frameCount = if (bitmap.width >= 720) 4 else 1
+    val frameW = (bitmap.width / frameCount).coerceAtLeast(1)
+    val frameH = bitmap.height.coerceAtLeast(1)
+    val safeFrame = ((frameIndex % frameCount) + frameCount) % frameCount
+
+    val drawBlock: DrawScope.() -> Unit = {
+        drawImage(
+            image = bitmap,
+            srcOffset = IntOffset(safeFrame * frameW, 0),
+            srcSize = IntSize(frameW, frameH),
+            dstOffset = IntOffset(topLeftX.roundToInt(), topLeftY.roundToInt()),
+            dstSize = IntSize(
+                drawWidthPx.roundToInt().coerceAtLeast(1),
+                drawHeightPx.roundToInt().coerceAtLeast(1)
+            ),
+            alpha = alpha
+        )
+    }
+
+    if (flipHorizontal) {
+        scale(
+            scaleX = -1f,
+            scaleY = 1f,
+            pivot = Offset(topLeftX + drawWidthPx / 2f, topLeftY + drawHeightPx / 2f)
+        ) {
+            drawBlock()
+        }
+    } else {
+        drawBlock()
+    }
+}
+
+private fun DrawScope.drawGrinchVisual(
+    facingRight: Boolean,
+    hasLoot: Boolean,
+    isHappy: Boolean,
+    frameIndex: Int,
+    timeSec: Float,
+    getBitmap: (String) -> ImageBitmap?
+) {
+    val sprite = if (isHappy) {
+        getBitmap("grinch_celebrate_4x.png") ?: getBitmap("grinch_512.png")
+    } else {
+        getBitmap("grinch_walk_4x.png") ?: getBitmap("grinch_512.png")
+    }
+
+    if (sprite != null) {
+        drawStripOrPortrait(
+            bitmap = sprite,
+            frameIndex = frameIndex,
+            topLeftX = 0f,
+            topLeftY = 0f,
+            drawWidthPx = size.width,
+            drawHeightPx = size.height,
+            flipHorizontal = !isHappy && !facingRight
+        )
+        return
+    }
+
     val s = size.height / 280f
     val bob = when (frameIndex % 4) {
         1 -> -4f * s
@@ -1040,14 +1108,11 @@ private fun DrawScope.drawGrinchCharacter(
         3 -> -2f * s
         else -> 0f
     }
-    val hasLoot = grinch.stolenTree || grinch.stolenGift || grinch.stolenGarland
-    val isHappy = grinch.phase == GrinchPhase.RETURNING || grinch.calledFriends
 
     val drawBody: DrawScope.() -> Unit = {
         val cx = size.width / 2f
         val baseY = size.height - 14f * s + bob
 
-        // Большой мешок с украденной ёлкой и гирляндой (если ещё не вернул)
         if (hasLoot) {
             drawOval(
                 color = CozyGinger,
@@ -1060,7 +1125,6 @@ private fun DrawScope.drawGrinchCharacter(
                 size = Size(58f * s, 72f * s),
                 style = Stroke(width = 2.6f * s)
             )
-            // Макушка ёлочки торчит из мешка
             val peekTree = Path().apply {
                 moveTo(cx - 46f * s, baseY - 142f * s)
                 lineTo(cx - 60f * s, baseY - 116f * s)
@@ -1071,7 +1135,6 @@ private fun DrawScope.drawGrinchCharacter(
             drawPath(peekTree, color = DeepInk, style = Stroke(width = 2f * s, join = StrokeJoin.Round))
         }
 
-        // Ноги
         drawOval(
             color = GrinchGreen,
             topLeft = Offset(cx - 26f * s, baseY - 20f * s),
@@ -1083,7 +1146,6 @@ private fun DrawScope.drawGrinchCharacter(
             size = Size(22f * s, 14f * s)
         )
 
-        // Пушистое зелёное тело
         drawOval(
             color = GrinchGreen,
             topLeft = Offset(cx - 36f * s, baseY - 118f * s),
@@ -1095,14 +1157,12 @@ private fun DrawScope.drawGrinchCharacter(
             size = Size(72f * s, 102f * s),
             style = Stroke(width = 2.8f * s)
         )
-        // Светлый пушистый животик
         drawOval(
             color = GrinchLightGreen,
             topLeft = Offset(cx - 22f * s, baseY - 96f * s),
             size = Size(44f * s, 64f * s)
         )
 
-        // Доброе сердце появляется, когда с Гринчем подружились!
         if (isHappy) {
             val pulse = 1f + 0.14f * sin(timeSec * 5f)
             val hx = cx
@@ -1119,7 +1179,6 @@ private fun DrawScope.drawGrinchCharacter(
             drawPath(heartTip, color = CrimsonRibbon)
         }
 
-        // Красный шарфик
         drawOval(
             color = CrimsonRibbon,
             topLeft = Offset(cx - 26f * s, baseY - 122f * s),
@@ -1132,7 +1191,6 @@ private fun DrawScope.drawGrinchCharacter(
             style = Stroke(width = 2.2f * s)
         )
 
-        // Голова Гринча (грушевидная/круглая)
         val headCy = baseY - 154f * s
         drawOval(
             color = GrinchGreen,
@@ -1146,7 +1204,6 @@ private fun DrawScope.drawGrinchCharacter(
             style = Stroke(width = 2.8f * s)
         )
 
-        // Красная шапочка Санты (набекрень)
         val hat = Path().apply {
             moveTo(cx - 24f * s, headCy - 26f * s)
             lineTo(cx + 8f * s, headCy - 66f * s)
@@ -1162,7 +1219,6 @@ private fun DrawScope.drawGrinchCharacter(
         )
         drawCircle(color = CreamyCard, radius = 7f * s, center = Offset(cx + 10f * s, headCy - 66f * s))
 
-        // Жёлтые глаза + брови (хитрые или добрые)
         drawCircle(color = StarlightGold, radius = 5.5f * s, center = Offset(cx - 11f * s, headCy - 6f * s))
         drawCircle(color = StarlightGold, radius = 5.5f * s, center = Offset(cx + 11f * s, headCy - 6f * s))
         drawCircle(color = DeepInk, radius = 2.4f * s, center = Offset(cx - 11f * s, headCy - 6f * s))
@@ -1184,7 +1240,6 @@ private fun DrawScope.drawGrinchCharacter(
             cap = StrokeCap.Round
         )
 
-        // Улыбка
         val smile = Path().apply {
             moveTo(cx - 14f * s, headCy + 10f * s)
             lineTo(cx, headCy + if (isHappy) 18f * s else 14f * s)
@@ -1193,7 +1248,7 @@ private fun DrawScope.drawGrinchCharacter(
         drawPath(smile, color = DeepInk, style = Stroke(width = 2.4f * s, cap = StrokeCap.Round))
     }
 
-    if (!grinch.facingRight) {
+    if (!facingRight) {
         scale(scaleX = -1f, scaleY = 1f, pivot = center) {
             drawBody()
         }
@@ -1256,7 +1311,8 @@ private fun DrawScope.drawAbyssRift(
 private fun DrawScope.drawKrampusHandsAndFigure(
     event: KrampusEvent,
     screenHeightDp: Float,
-    scaleMultiplier: Float
+    scaleMultiplier: Float,
+    getBitmap: (String) -> ImageBitmap?
 ) {
     val t = event.elapsedSec
     if (t < 0.25f || t > event.durationSec - 0.2f) return
@@ -1278,6 +1334,24 @@ private fun DrawScope.drawKrampusHandsAndFigure(
     } else 0f
 
     val ky = collisionY + 54.dp.toPx() * (1f - emerge) + pullOffset
+
+    val sprite = getBitmap("krampus_grab_4x.png") ?: getBitmap("krampus_512.png")
+    if (sprite != null) {
+        val hPx = 185.dp.toPx() * scaleMultiplier * (0.72f + 0.28f * emerge)
+        val wPx = hPx * (240f / 280f)
+        val animFrame = (t * 7f).toInt() % 4
+        drawStripOrPortrait(
+            bitmap = sprite,
+            frameIndex = animFrame,
+            topLeftX = cx - wPx / 2f,
+            topLeftY = ky - hPx * 0.58f,
+            drawWidthPx = wPx,
+            drawHeightPx = hPx,
+            alpha = emerge.coerceIn(0.25f, 1f)
+        )
+        return
+    }
+
     val s = 1.dp.toPx() * (0.75f + 0.25f * emerge)
 
     val leftHorn = Path().apply {
