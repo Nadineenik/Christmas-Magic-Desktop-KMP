@@ -25,8 +25,29 @@ enum class ActiveScene {
     SANTA_SNOWMAN_MEETING,
     TREE_DEER_REUNION,
     GIFT_DROP,
-    KRAMPUS_ABYSS
+    KRAMPUS_ABYSS,
+    GRINCH_THEFT
 }
+
+enum class GrinchPhase {
+    STEALING,
+    WAITING,
+    RETURNING
+}
+
+data class GrinchState(
+    val phase: GrinchPhase = GrinchPhase.STEALING,
+    val xDp: Float = 0f,
+    val facingRight: Boolean = false,
+    val timerSec: Float = 0f,
+    val speech: String? = "Хе-хе, заберу праздник!",
+    val calledFriends: Boolean = false,
+    val santaWalkingOut: Boolean = false,
+    val santaLeftScreen: Boolean = false,
+    val stolenGarland: Boolean = false,
+    val stolenTree: Boolean = false,
+    val stolenGift: Boolean = false
+)
 
 data class ActorState(
     val id: CharacterKind,
@@ -76,7 +97,8 @@ data class WorldState(
     val showIcicles: Boolean = false,
     val krampusEvent: KrampusEvent? = null,
     val krampusWinner: CharacterKind? = null,
-    val krampusWinnerTimerSec: Float = 0f
+    val krampusWinnerTimerSec: Float = 0f,
+    val grinch: GrinchState? = null
 )
 
 object ChristmasWorldEngine {
@@ -129,6 +151,9 @@ object ChristmasWorldEngine {
     fun step(world: WorldState, deltaSec: Float, randomValue: Float = 0.5f): WorldState {
         if (world.activeScene == ActiveScene.KRAMPUS_ABYSS) {
             return stepKrampusAbyss(world, deltaSec)
+        }
+        if (world.activeScene == ActiveScene.GRINCH_THEFT) {
+            return stepGrinchTheft(world, deltaSec)
         }
 
         if (world.isSleeping) {
@@ -308,6 +333,208 @@ object ChristmasWorldEngine {
             activeScene = nextScene,
             sceneTimerSec = nextTimer,
             sceneCooldownSec = nextCooldown
+        )
+    }
+
+    private fun stepGrinchTheft(world: WorldState, deltaSec: Float): WorldState {
+        val g = world.grinch ?: return stopScene(world)
+        val tree = world.actors.firstOrNull { it.id == CharacterKind.TREE }
+        val treeSpotX = tree?.xDp ?: (world.screenWidthDp * 0.62f)
+        val restSpotX = (world.screenWidthDp * 0.76f).coerceAtMost(world.screenWidthDp - 190f)
+
+        var nextTimer = g.timerSec + deltaSec
+        var nextPhase = g.phase
+        var nextX = g.xDp
+        var nextFacing = g.facingRight
+        var nextSpeech = g.speech
+        var nextStolenGarland = g.stolenGarland
+        var nextStolenTree = g.stolenTree
+        var nextStolenGift = g.stolenGift
+        var nextShowGarland = world.showGarland
+        var nextGiftVisible = world.giftVisible
+        var nextSantaWalkingOut = g.santaWalkingOut
+        var nextSantaLeft = g.santaLeftScreen
+
+        when (g.phase) {
+            GrinchPhase.STEALING -> {
+                if (nextTimer < 1.3f) {
+                    val targetX = treeSpotX + 24f
+                    nextFacing = targetX > nextX
+                    nextX = moveToward(nextX, targetX, 260f * deltaSec)
+                    nextSpeech = "Хе-хе! Всё заберу!"
+                } else {
+                    if (!nextStolenTree) {
+                        nextStolenGarland = true
+                        nextStolenTree = true
+                        nextStolenGift = true
+                        nextShowGarland = false
+                        nextGiftVisible = false
+                    }
+                    nextFacing = restSpotX > nextX
+                    nextX = moveToward(nextX, restSpotX, 220f * deltaSec)
+                    nextSpeech = "Всё в моём мешке!"
+
+                    if (nextTimer >= 2.8f) {
+                        nextPhase = GrinchPhase.WAITING
+                        nextTimer = 0f
+                        nextFacing = false
+                        nextSpeech = "Зовите меня и пусть Санта уйдёт!"
+                    }
+                }
+            }
+
+            GrinchPhase.WAITING -> {
+                // Проверяем: если Санта в процессе ухода — ведём его к краю экрана
+                if (nextSantaWalkingOut && !nextSantaLeft) {
+                    val santaActor = world.actors.firstOrNull { it.id == CharacterKind.SANTA }
+                    if (santaActor != null && santaActor.xDp <= -150f) {
+                        nextSantaLeft = true
+                        nextSantaWalkingOut = false
+                    }
+                }
+
+                // Подсказка от Гринча в зависимости от выполненных условий
+                nextSpeech = when {
+                    g.calledFriends && !nextSantaLeft -> "Хм, мило... но Санта ещё тут!"
+                    !g.calledFriends && nextSantaLeft -> "Санта ушёл... а позвать меня?"
+                    else -> "Не отдам, пока Санта тут и меня не позовут!"
+                }
+
+                // Оба условия выполнены -> Гринч смягчается и возвращает праздник!
+                if (g.calledFriends && nextSantaLeft) {
+                    nextPhase = GrinchPhase.RETURNING
+                    nextTimer = 0f
+                    nextFacing = treeSpotX > nextX
+                    nextSpeech = "Правда зовёте? Возвращаю!"
+                }
+            }
+
+            GrinchPhase.RETURNING -> {
+                val targetX = (treeSpotX - 70f).coerceAtLeast(160f)
+                nextFacing = targetX > nextX
+                nextX = moveToward(nextX, targetX, 200f * deltaSec)
+
+                if (nextTimer >= 0.85f && nextStolenTree) {
+                    nextStolenGarland = false
+                    nextStolenTree = false
+                    nextStolenGift = false
+                    nextShowGarland = true
+                    nextGiftVisible = true
+                }
+
+                nextSpeech = if (nextTimer < 1.2f) "Возвращаю ёлку и гирлянду!" else "С Новым годом, друзья!"
+
+                if (nextTimer >= 3.6f) {
+                    // Завершаем сцену: Санта и все остальные счастливо возвращаются с подарками
+                    return world.copy(
+                        activeScene = ActiveScene.NONE,
+                        sceneTimerSec = 0f,
+                        sceneCooldownSec = 10f,
+                        showGarland = true,
+                        giftVisible = true,
+                        grinch = null,
+                        actors = world.actors.map { actor ->
+                            actor.copy(
+                                xDp = if (actor.id == CharacterKind.SANTA) world.screenWidthDp * 0.14f else actor.xDp,
+                                yOffsetDp = 0f,
+                                facingRight = actor.id == CharacterKind.SANTA || actor.facingRight,
+                                pose = when (actor.id) {
+                                    CharacterKind.TREE -> ActorPose.IDLE
+                                    CharacterKind.REINDEER -> ActorPose.RUN
+                                    else -> ActorPose.WALK
+                                },
+                                speech = null
+                            )
+                        }
+                    )
+                }
+            }
+        }
+
+        val updatedActors = world.actors.map { actor ->
+            if (actor.isDragging || !actor.visible) return@map actor
+
+            if (actor.id == CharacterKind.SANTA) {
+                if (nextSantaLeft) return@map actor
+                if (nextSantaWalkingOut) {
+                    return@map actor.copy(
+                        xDp = actor.xDp - 190f * deltaSec,
+                        facingRight = false,
+                        pose = ActorPose.WALK,
+                        speech = "Ладно, ухожу..."
+                    )
+                }
+                return@map actor.copy(
+                    pose = if (nextPhase == GrinchPhase.STEALING && nextTimer > 1.2f) ActorPose.JUMP else ActorPose.IDLE,
+                    facingRight = nextX > actor.xDp,
+                    speech = if (nextPhase == GrinchPhase.STEALING && nextTimer > 1.2f) "Ой, украли всё!" else null
+                )
+            }
+
+            if (actor.id == CharacterKind.TREE) {
+                return@map actor.copy(
+                    pose = if (nextPhase == GrinchPhase.RETURNING && !nextStolenTree) ActorPose.DANCE else ActorPose.IDLE,
+                    speech = if (nextPhase == GrinchPhase.RETURNING && !nextStolenTree) "Ура, я дома!" else null
+                )
+            }
+
+            // Снеговик и Оленёнок
+            when {
+                nextPhase == GrinchPhase.RETURNING -> actor.copy(
+                    pose = ActorPose.CELEBRATE,
+                    facingRight = nextX > actor.xDp,
+                    speech = "Мы друзья, Гринч!"
+                )
+                g.calledFriends -> actor.copy(
+                    pose = ActorPose.WAVE,
+                    facingRight = nextX > actor.xDp,
+                    speech = if (actor.id == CharacterKind.SNOWMAN) "Гринч, иди к нам!" else "Давай дружить!"
+                )
+                nextPhase == GrinchPhase.STEALING && nextTimer > 1.2f -> actor.copy(
+                    pose = ActorPose.JUMP,
+                    facingRight = nextX > actor.xDp,
+                    speech = "Ой-ой!"
+                )
+                else -> actor.copy(
+                    pose = ActorPose.IDLE,
+                    facingRight = nextX > actor.xDp,
+                    speech = null
+                )
+            }
+        }
+
+        return world.copy(
+            actors = updatedActors,
+            showGarland = nextShowGarland,
+            giftVisible = nextGiftVisible,
+            grinch = g.copy(
+                phase = nextPhase,
+                xDp = nextX,
+                facingRight = nextFacing,
+                timerSec = nextTimer,
+                speech = nextSpeech,
+                santaWalkingOut = nextSantaWalkingOut,
+                santaLeftScreen = nextSantaLeft,
+                stolenGarland = nextStolenGarland,
+                stolenTree = nextStolenTree,
+                stolenGift = nextStolenGift
+            )
+        )
+    }
+
+    fun callGrinchFriends(world: WorldState): WorldState {
+        val g = world.grinch ?: return world
+        if (g.phase != GrinchPhase.WAITING) return world
+        return world.copy(
+            grinch = g.copy(calledFriends = true)
+        )
+    }
+
+    fun sendSantaAwayForGrinch(world: WorldState): WorldState {
+        val g = world.grinch ?: return world
+        if (g.phase != GrinchPhase.WAITING || g.santaLeftScreen) return world
+        return world.copy(
+            grinch = g.copy(santaWalkingOut = true)
         )
     }
 
@@ -493,12 +720,17 @@ object ChristmasWorldEngine {
     }
 
     fun dragBy(world: WorldState, kind: CharacterKind, deltaX: Float, deltaY: Float): WorldState {
-        val maxX = (world.screenWidthDp - 120f).coerceAtLeast(100f)
+        val minX = if (world.activeScene == ActiveScene.GRINCH_THEFT && kind == CharacterKind.SANTA) -140f else 16f
+        val maxX = if (world.activeScene == ActiveScene.GRINCH_THEFT && kind == CharacterKind.SANTA) {
+            world.screenWidthDp
+        } else {
+            (world.screenWidthDp - 120f).coerceAtLeast(100f)
+        }
         val minY = -(world.screenHeightDp - 140f).coerceAtLeast(140f)
         return world.copy(
             actors = world.actors.map { actor ->
                 if (actor.id != kind) return@map actor
-                val newX = (actor.xDp + deltaX).coerceIn(16f, maxX)
+                val newX = (actor.xDp + deltaX).coerceIn(minX, maxX)
                 val newY = (actor.yOffsetDp + deltaY).coerceIn(minY, 10f)
                 actor.copy(
                     xDp = newX,
@@ -513,7 +745,16 @@ object ChristmasWorldEngine {
     }
 
     fun endDrag(world: WorldState, kind: CharacterKind): WorldState {
+        val g = world.grinch
+        var nextGrinch = g
+        if (world.activeScene == ActiveScene.GRINCH_THEFT && g != null && kind == CharacterKind.SANTA) {
+            val santa = world.actors.firstOrNull { it.id == CharacterKind.SANTA }
+            if (santa != null && (santa.xDp <= 40f || santa.xDp >= world.screenWidthDp - 150f)) {
+                nextGrinch = g.copy(santaLeftScreen = true, santaWalkingOut = false)
+            }
+        }
         return world.copy(
+            grinch = nextGrinch,
             actors = world.actors.map { actor ->
                 if (actor.id != kind) actor
                 else actor.copy(
@@ -584,6 +825,39 @@ object ChristmasWorldEngine {
             return stopScene(world)
         }
         return when (scene) {
+            ActiveScene.GRINCH_THEFT -> {
+                val tree = world.actors.firstOrNull { it.id == CharacterKind.TREE }
+                val giftX = ((tree?.xDp ?: (world.screenWidthDp * 0.62f)) - 76f)
+                    .coerceIn(24f, (world.screenWidthDp - 100f).coerceAtLeast(100f))
+                world.copy(
+                    isPaused = false,
+                    isSleeping = false,
+                    activeScene = ActiveScene.GRINCH_THEFT,
+                    sceneTimerSec = 0f,
+                    krampusEvent = null,
+                    krampusWinner = null,
+                    showGarland = true,
+                    giftVisible = true,
+                    giftXDp = giftX,
+                    giftYDp = 0f,
+                    grinch = GrinchState(
+                        phase = GrinchPhase.STEALING,
+                        xDp = (world.screenWidthDp - 150f).coerceAtLeast(500f),
+                        facingRight = false
+                    ),
+                    actors = world.actors.map { actor ->
+                        actor.copy(
+                            visible = true,
+                            eliminatedByKrampus = false,
+                            yOffsetDp = 0f,
+                            dodgeYDp = 0f,
+                            xDp = if (actor.id == CharacterKind.SANTA && actor.xDp < 60f) world.screenWidthDp * 0.14f else actor.xDp,
+                            pose = ActorPose.IDLE,
+                            speech = null
+                        )
+                    }
+                )
+            }
             ActiveScene.KRAMPUS_ABYSS -> {
                 val ensureAllVisible = world.actors.count { it.visible } < 2
                 val baseVelocities = mapOf(
@@ -608,6 +882,7 @@ object ChristmasWorldEngine {
                     krampusEvent = null,
                     krampusWinner = null,
                     krampusWinnerTimerSec = 0f,
+                    grinch = null,
                     actors = world.actors.map { actor ->
                         val (vx, vy) = baseVelocities[actor.id] ?: (130f to -100f)
                         val startY = (startHeights[actor.id] ?: -120f).coerceIn(minY, -20f)
@@ -633,6 +908,7 @@ object ChristmasWorldEngine {
                     sceneTimerSec = 3.2f,
                     krampusEvent = null,
                     krampusWinner = null,
+                    grinch = null,
                     giftVisible = true,
                     giftXDp = (santa?.xDp ?: (world.screenWidthDp * 0.4f)) + 30f,
                     giftYDp = 0f
@@ -645,7 +921,8 @@ object ChristmasWorldEngine {
                     activeScene = scene,
                     sceneTimerSec = 3.2f,
                     krampusEvent = null,
-                    krampusWinner = null
+                    krampusWinner = null,
+                    grinch = null
                 )
             }
             ActiveScene.NONE -> stopScene(world)
@@ -653,6 +930,8 @@ object ChristmasWorldEngine {
     }
 
     fun stopScene(world: WorldState): WorldState {
+        val hadStolenGarland = world.grinch?.stolenGarland == true
+        val hadStolenGift = world.grinch?.stolenGift == true
         return world.copy(
             activeScene = ActiveScene.NONE,
             sceneTimerSec = 0f,
@@ -660,9 +939,13 @@ object ChristmasWorldEngine {
             krampusEvent = null,
             krampusWinner = null,
             krampusWinnerTimerSec = 0f,
+            grinch = null,
+            showGarland = if (hadStolenGarland) true else world.showGarland,
+            giftVisible = if (hadStolenGift) true else world.giftVisible,
             actors = world.actors.map { actor ->
                 actor.copy(
                     eliminatedByKrampus = false,
+                    xDp = if (actor.id == CharacterKind.SANTA && actor.xDp < 24f) world.screenWidthDp * 0.14f else actor.xDp,
                     yOffsetDp = 0f,
                     dodgeYDp = 0f,
                     pose = when {
@@ -694,6 +977,7 @@ object ChristmasWorldEngine {
             sceneTimerSec = if (nextSleeping) 0f else world.sceneTimerSec,
             krampusEvent = if (nextSleeping) null else world.krampusEvent,
             krampusWinner = if (nextSleeping) null else world.krampusWinner,
+            grinch = if (nextSleeping) null else world.grinch,
             actors = world.actors.map { actor ->
                 actor.copy(
                     eliminatedByKrampus = if (nextSleeping) false else actor.eliminatedByKrampus,

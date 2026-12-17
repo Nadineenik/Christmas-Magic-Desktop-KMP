@@ -68,6 +68,8 @@ private val FrostTint = Color(0xFFEAF6FC)
 private val AbyssDark = Color(0xFF150A14)
 private val AbyssViolet = Color(0xFF4A1842)
 private val KrampusFur = Color(0xFF2B1917)
+private val GrinchGreen = Color(0xFF5FA33E)
+private val GrinchLightGreen = Color(0xFF88C85B)
 
 private data class SnowflakeParticle(
     var xDp: Float,
@@ -131,7 +133,7 @@ private fun DesktopOverlayContent(
     var dockXDp by remember { mutableStateOf((screenWidthDp - 410f).coerceAtLeast(20f)) }
     var dockYDp by remember { mutableStateOf(44f) }
     var dockWidthDp by remember { mutableStateOf(390f) }
-    var dockHeightDp by remember { mutableStateOf(295f) }
+    var dockHeightDp by remember { mutableStateOf(310f) }
     var dockCollapsed by remember { mutableStateOf(false) }
     var isDockDragged by remember { mutableStateOf(false) }
 
@@ -190,13 +192,28 @@ private fun DesktopOverlayContent(
             val cx = cursor.x
             val cy = cursor.y
 
+            val currentGrinch = world.grinch
             val overActor = world.actors.any { actor ->
-                if (!actor.visible || actor.eliminatedByKrampus) return@any false
+                val hiddenByGrinch = currentGrinch != null && (
+                        (actor.id == CharacterKind.TREE && currentGrinch.stolenTree) ||
+                                (actor.id == CharacterKind.SANTA && currentGrinch.santaLeftScreen)
+                        )
+                if (!actor.visible || actor.eliminatedByKrampus || hiddenByGrinch) return@any false
                 val h = actor.baseHeightDp * world.scaleMultiplier
                 val w = h * (240f / 280f)
                 val left = actor.xDp - 8f
                 val right = actor.xDp + w + 8f
                 val bottom = screenHeightDp - 4f + actor.yOffsetDp + actor.dodgeYDp + 8f
+                val top = bottom - h - 48f
+                cx in left..right && cy in top..bottom
+            }
+
+            val overGrinch = currentGrinch != null && run {
+                val h = 195f * world.scaleMultiplier
+                val w = h * (240f / 280f)
+                val left = currentGrinch.xDp - 8f
+                val right = currentGrinch.xDp + w + 8f
+                val bottom = screenHeightDp - 4f + 8f
                 val top = bottom - h - 48f
                 cx in left..right && cy in top..bottom
             }
@@ -214,7 +231,10 @@ private fun DesktopOverlayContent(
                     cy in (dockYDp - 6f)..(dockYDp + dockHeightDp + 6f)
 
             val anyDragging = isDockDragged || world.isGiftDragging || world.actors.any { it.isDragging }
-            WindowsOverlayHelper.setClickThrough(awtWindow, !(overActor || overGift || overDock || anyDragging))
+            WindowsOverlayHelper.setClickThrough(
+                awtWindow,
+                !(overActor || overGrinch || overGift || overDock || anyDragging)
+            )
         }
     }
 
@@ -245,7 +265,7 @@ private fun DesktopOverlayContent(
             }
         }
 
-        // Разлом в бездну на месте столкновения (до низа экрана)
+        // Разлом Крампуса
         world.krampusEvent?.let { event ->
             Canvas(modifier = Modifier.fillMaxSize()) {
                 drawAbyssRift(
@@ -283,10 +303,17 @@ private fun DesktopOverlayContent(
             )
         }
 
-        // Персонажи (отсортированы по глубине yOffsetDp + dodgeYDp для естественного обхода)
+        // Персонажи
         val activeKrampus = world.krampusEvent
+        val activeGrinch = world.grinch
         val visibleOrderedActors = world.actors
-            .filter { it.visible && !it.eliminatedByKrampus }
+            .filter { actor ->
+                val hiddenByGrinch = activeGrinch != null && (
+                        (actor.id == CharacterKind.TREE && activeGrinch.stolenTree) ||
+                                (actor.id == CharacterKind.SANTA && activeGrinch.santaLeftScreen)
+                        )
+                actor.visible && !actor.eliminatedByKrampus && !hiddenByGrinch
+            }
             .sortedBy { it.yOffsetDp + it.dodgeYDp }
 
         visibleOrderedActors.forEach { actor ->
@@ -295,7 +322,6 @@ private fun DesktopOverlayContent(
             val scaledHeightDp = actor.baseHeightDp * world.scaleMultiplier
             val widthDp = scaledHeightDp * (240f / 280f)
 
-            // Если Крампус прямо сейчас затягивает этого персонажа — уменьшаем и растворяем его в разломе
             val isBeingCaptured = activeKrampus != null && actor.id in activeKrampus.victimIds
             val captureShrink = if (isBeingCaptured && activeKrampus != null) {
                 val p = ((activeKrampus.elapsedSec - 0.8f) / (activeKrampus.durationSec - 1.0f)).coerceIn(0f, 1f)
@@ -384,7 +410,61 @@ private fun DesktopOverlayContent(
             }
         }
 
-        // Сам Крампус и передняя кромка разлома (рисуется поверх жертв, чтобы лапы схватывали их)
+        // Отрисовка Гринча (если активен сценарий с Гринчем)
+        activeGrinch?.let { grinch ->
+            val grinchHeightDp = 195f * world.scaleMultiplier
+            val grinchWidthDp = grinchHeightDp * (240f / 280f)
+
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .offset(x = grinch.xDp.dp, y = (-4f).dp)
+                    .width(grinchWidthDp.dp)
+                    .height((grinchHeightDp + 56f).dp),
+                contentAlignment = Alignment.BottomCenter
+            ) {
+                grinch.speech?.let { phrase ->
+                    Surface(
+                        color = CreamyCard,
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.5.dp, DeepInk),
+                        shadowElevation = 4.dp,
+                        modifier = Modifier
+                            .align(Alignment.TopCenter)
+                            .padding(horizontal = 2.dp)
+                    ) {
+                        Text(
+                            text = phrase,
+                            color = DeepInk,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
+                        )
+                    }
+                }
+
+                Canvas(
+                    modifier = Modifier
+                        .width(grinchWidthDp.dp)
+                        .height(grinchHeightDp.dp)
+                        .pointerInput(Unit) {
+                            detectTapGestures(
+                                onTap = {
+                                    world = ChristmasWorldEngine.callGrinchFriends(world)
+                                }
+                            )
+                        }
+                ) {
+                    drawGrinchCharacter(
+                        grinch = grinch,
+                        frameIndex = frameIndex,
+                        timeSec = totalTimeSec
+                    )
+                }
+            }
+        }
+
+        // Крампус поверх жертв
         world.krampusEvent?.let { event ->
             Canvas(modifier = Modifier.fillMaxSize()) {
                 drawKrampusHandsAndFigure(
@@ -427,6 +507,8 @@ private fun DesktopOverlayContent(
             onTriggerScene = { world = ChristmasWorldEngine.triggerScene(world, it) },
             onStopScene = { world = ChristmasWorldEngine.stopScene(world) },
             onToggleAutoScenes = { world = ChristmasWorldEngine.toggleAutoScenes(world) },
+            onCallGrinch = { world = ChristmasWorldEngine.callGrinchFriends(world) },
+            onSendSantaAway = { world = ChristmasWorldEngine.sendSantaAwayForGrinch(world) },
             onExit = onExit
         )
     }
@@ -453,6 +535,8 @@ private fun StorybookControlDock(
     onTriggerScene: (ActiveScene) -> Unit,
     onStopScene: () -> Unit,
     onToggleAutoScenes: () -> Unit,
+    onCallGrinch: () -> Unit,
+    onSendSantaAway: () -> Unit,
     onExit: () -> Unit
 ) {
     Surface(
@@ -463,7 +547,7 @@ private fun StorybookControlDock(
         modifier = Modifier
             .offset(x = dockXDp.dp, y = dockYDp.dp)
             .onSizeChanged { onSizeMeasured(it.width, it.height) }
-            .widthIn(min = if (collapsed) 220.dp else 365.dp, max = 420.dp)
+            .widthIn(min = if (collapsed) 220.dp else 365.dp, max = 425.dp)
     ) {
         Column {
             Row(
@@ -532,18 +616,19 @@ private fun StorybookControlDock(
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                     modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)
                 ) {
-                    // Блок 1: Персонажи (с пометкой "выбыл", если Крампус утащил)
+                    // Блок 1: Персонажи
                     Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
                         val aliveCount = world.actors.count { it.visible && !it.eliminatedByKrampus }
                         val winner = world.krampusWinner
-                        val caption = if (world.activeScene == ActiveScene.KRAMPUS_ABYSS) {
-                            if (winner != null) {
+                        val grinch = world.grinch
+                        val caption = when {
+                            world.activeScene == ActiveScene.KRAMPUS_ABYSS && winner != null ->
                                 "ПЕРСОНАЖИ · ПОБЕДИТЕЛЬ: ${winner.displayName.uppercase()}"
-                            } else {
+                            world.activeScene == ActiveScene.KRAMPUS_ABYSS ->
                                 "ПЕРСОНАЖИ · ОСТАЛОСЬ В ИГРЕ: $aliveCount"
-                            }
-                        } else {
-                            "ПЕРСОНАЖИ"
+                            world.activeScene == ActiveScene.GRINCH_THEFT && grinch != null ->
+                                "ПЕРСОНАЖИ · СЦЕНА С ГРИНЧЕМ"
+                            else -> "ПЕРСОНАЖИ"
                         }
                         SectionCaption(caption)
 
@@ -558,17 +643,64 @@ private fun StorybookControlDock(
                                     CharacterKind.TREE -> PineLeaf
                                     CharacterKind.REINDEER -> CozyGinger
                                 }
+                                val statusText = when {
+                                    actor.eliminatedByKrampus -> "выбыл"
+                                    grinch != null && actor.id == CharacterKind.TREE && grinch.stolenTree -> "у Гринча"
+                                    grinch != null && actor.id == CharacterKind.SANTA && grinch.santaLeftScreen -> "ушёл"
+                                    else -> null
+                                }
+                                val unavailable = statusText != null
                                 CharacterPill(
                                     label = actor.id.displayName,
-                                    active = actor.visible && !actor.eliminatedByKrampus,
-                                    eliminated = actor.eliminatedByKrampus,
+                                    active = actor.visible && !unavailable,
+                                    statusText = statusText,
                                     dotColor = dotColor,
                                     modifier = Modifier.weight(1f),
                                     onClick = {
-                                        if (!actor.eliminatedByKrampus) {
+                                        if (!unavailable) {
                                             onToggleActor(actor.id)
                                         }
                                     }
+                                )
+                            }
+                        }
+                    }
+
+                    // Если активен Гринч — показываем 2 условия возврата прямо здесь
+                    val grinchState = world.grinch
+                    if (world.activeScene == ActiveScene.GRINCH_THEFT && grinchState != null) {
+                        Column(
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(WarmParchment.copy(alpha = 0.7f))
+                                .padding(9.dp)
+                        ) {
+                            SectionCaption("УСЛОВИЯ ВОЗВРАТА ГРИНЧА")
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                ActionPill(
+                                    label = if (grinchState.calledFriends) "1. Дружат ✓" else "1. Позвать Гринча",
+                                    active = grinchState.calledFriends,
+                                    activeBg = PineLeaf,
+                                    activeFg = Color.White,
+                                    modifier = Modifier.weight(1f),
+                                    onClick = onCallGrinch
+                                )
+                                ActionPill(
+                                    label = when {
+                                        grinchState.santaLeftScreen -> "2. Санта ушёл ✓"
+                                        grinchState.santaWalkingOut -> "2. Уходит..."
+                                        else -> "2. Увести Санту"
+                                    },
+                                    active = grinchState.santaLeftScreen || grinchState.santaWalkingOut,
+                                    activeBg = PineLeaf,
+                                    activeFg = Color.White,
+                                    modifier = Modifier.weight(1f),
+                                    onClick = onSendSantaAway
                                 )
                             }
                         }
@@ -721,15 +853,23 @@ private fun StorybookControlDock(
                                 active = world.activeScene == ActiveScene.KRAMPUS_ABYSS,
                                 activeBg = AbyssViolet,
                                 activeFg = Color.White,
-                                modifier = Modifier.weight(1.2f),
+                                modifier = Modifier.weight(1f),
                                 onClick = { onTriggerScene(ActiveScene.KRAMPUS_ABYSS) }
+                            )
+                            ActionPill(
+                                label = if (world.activeScene == ActiveScene.GRINCH_THEFT) "Гринч! ✓" else "Гринч!",
+                                active = world.activeScene == ActiveScene.GRINCH_THEFT,
+                                activeBg = GrinchGreen,
+                                activeFg = Color.White,
+                                modifier = Modifier.weight(1f),
+                                onClick = { onTriggerScene(ActiveScene.GRINCH_THEFT) }
                             )
                             ActionPill(
                                 label = if (world.autoScenesEnabled) "Авто ✓" else "Авто",
                                 active = world.autoScenesEnabled,
                                 activeBg = PineLeaf,
                                 activeFg = Color.White,
-                                modifier = Modifier.weight(0.8f),
+                                modifier = Modifier.weight(0.75f),
                                 onClick = onToggleAutoScenes
                             )
                             if (world.activeScene != ActiveScene.NONE) {
@@ -789,14 +929,15 @@ private fun HeaderButton(
 private fun CharacterPill(
     label: String,
     active: Boolean,
-    eliminated: Boolean,
+    statusText: String?,
     dotColor: Color,
     modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
+    val isMarked = statusText != null
     Surface(
         color = when {
-            eliminated -> Color(0xFFF6E4E4)
+            isMarked -> Color(0xFFF6E4E4)
             active -> DeepInk
             else -> SoftCreamChip
         },
@@ -804,12 +945,12 @@ private fun CharacterPill(
         border = BorderStroke(
             1.dp,
             when {
-                eliminated -> CrimsonRibbon.copy(alpha = 0.65f)
+                isMarked -> CrimsonRibbon.copy(alpha = 0.65f)
                 active -> DeepInk
                 else -> CardDivider
             }
         ),
-        modifier = modifier.clickable(enabled = !eliminated, onClick = onClick)
+        modifier = modifier.clickable(enabled = !isMarked, onClick = onClick)
     ) {
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
@@ -826,7 +967,7 @@ private fun CharacterPill(
                         .clip(CircleShape)
                         .background(
                             when {
-                                eliminated -> CrimsonRibbon
+                                isMarked -> CrimsonRibbon
                                 active -> dotColor
                                 else -> CardDivider
                             }
@@ -836,7 +977,7 @@ private fun CharacterPill(
                 Text(
                     text = label,
                     color = when {
-                        eliminated -> CrimsonRibbon
+                        isMarked -> CrimsonRibbon
                         active -> Color.White
                         else -> MutedInk
                     },
@@ -845,9 +986,9 @@ private fun CharacterPill(
                     maxLines = 1
                 )
             }
-            if (eliminated) {
+            if (statusText != null) {
                 Text(
-                    text = "выбыл",
+                    text = statusText,
                     color = CrimsonRibbon,
                     fontSize = 9.sp,
                     fontWeight = FontWeight.Bold
@@ -874,7 +1015,7 @@ private fun ActionPill(
     ) {
         Box(
             contentAlignment = Alignment.Center,
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)
+            modifier = Modifier.padding(horizontal = 7.dp, vertical = 6.dp)
         ) {
             Text(
                 text = label,
@@ -884,6 +1025,180 @@ private fun ActionPill(
                 maxLines = 1
             )
         }
+    }
+}
+
+private fun DrawScope.drawGrinchCharacter(
+    grinch: GrinchState,
+    frameIndex: Int,
+    timeSec: Float
+) {
+    val s = size.height / 280f
+    val bob = when (frameIndex % 4) {
+        1 -> -4f * s
+        2 -> -6f * s
+        3 -> -2f * s
+        else -> 0f
+    }
+    val hasLoot = grinch.stolenTree || grinch.stolenGift || grinch.stolenGarland
+    val isHappy = grinch.phase == GrinchPhase.RETURNING || grinch.calledFriends
+
+    val drawBody: DrawScope.() -> Unit = {
+        val cx = size.width / 2f
+        val baseY = size.height - 14f * s + bob
+
+        // Большой мешок с украденной ёлкой и гирляндой (если ещё не вернул)
+        if (hasLoot) {
+            drawOval(
+                color = CozyGinger,
+                topLeft = Offset(cx - 72f * s, baseY - 122f * s),
+                size = Size(58f * s, 72f * s)
+            )
+            drawOval(
+                color = DeepInk,
+                topLeft = Offset(cx - 72f * s, baseY - 122f * s),
+                size = Size(58f * s, 72f * s),
+                style = Stroke(width = 2.6f * s)
+            )
+            // Макушка ёлочки торчит из мешка
+            val peekTree = Path().apply {
+                moveTo(cx - 46f * s, baseY - 142f * s)
+                lineTo(cx - 60f * s, baseY - 116f * s)
+                lineTo(cx - 32f * s, baseY - 116f * s)
+                close()
+            }
+            drawPath(peekTree, color = PineLeaf)
+            drawPath(peekTree, color = DeepInk, style = Stroke(width = 2f * s, join = StrokeJoin.Round))
+        }
+
+        // Ноги
+        drawOval(
+            color = GrinchGreen,
+            topLeft = Offset(cx - 26f * s, baseY - 20f * s),
+            size = Size(22f * s, 14f * s)
+        )
+        drawOval(
+            color = GrinchGreen,
+            topLeft = Offset(cx + 4f * s, baseY - 20f * s),
+            size = Size(22f * s, 14f * s)
+        )
+
+        // Пушистое зелёное тело
+        drawOval(
+            color = GrinchGreen,
+            topLeft = Offset(cx - 36f * s, baseY - 118f * s),
+            size = Size(72f * s, 102f * s)
+        )
+        drawOval(
+            color = DeepInk,
+            topLeft = Offset(cx - 36f * s, baseY - 118f * s),
+            size = Size(72f * s, 102f * s),
+            style = Stroke(width = 2.8f * s)
+        )
+        // Светлый пушистый животик
+        drawOval(
+            color = GrinchLightGreen,
+            topLeft = Offset(cx - 22f * s, baseY - 96f * s),
+            size = Size(44f * s, 64f * s)
+        )
+
+        // Доброе сердце появляется, когда с Гринчем подружились!
+        if (isHappy) {
+            val pulse = 1f + 0.14f * sin(timeSec * 5f)
+            val hx = cx
+            val hy = baseY - 72f * s
+            val hr = 9f * s * pulse
+            drawCircle(color = CrimsonRibbon, radius = hr * 0.65f, center = Offset(hx - hr * 0.45f, hy - hr * 0.2f))
+            drawCircle(color = CrimsonRibbon, radius = hr * 0.65f, center = Offset(hx + hr * 0.45f, hy - hr * 0.2f))
+            val heartTip = Path().apply {
+                moveTo(hx - hr * 1.05f, hy)
+                lineTo(hx, hy + hr * 1.15f)
+                lineTo(hx + hr * 1.05f, hy)
+                close()
+            }
+            drawPath(heartTip, color = CrimsonRibbon)
+        }
+
+        // Красный шарфик
+        drawOval(
+            color = CrimsonRibbon,
+            topLeft = Offset(cx - 26f * s, baseY - 122f * s),
+            size = Size(52f * s, 14f * s)
+        )
+        drawOval(
+            color = DeepInk,
+            topLeft = Offset(cx - 26f * s, baseY - 122f * s),
+            size = Size(52f * s, 14f * s),
+            style = Stroke(width = 2.2f * s)
+        )
+
+        // Голова Гринча (грушевидная/круглая)
+        val headCy = baseY - 154f * s
+        drawOval(
+            color = GrinchGreen,
+            topLeft = Offset(cx - 30f * s, headCy - 34f * s),
+            size = Size(60f * s, 68f * s)
+        )
+        drawOval(
+            color = DeepInk,
+            topLeft = Offset(cx - 30f * s, headCy - 34f * s),
+            size = Size(60f * s, 68f * s),
+            style = Stroke(width = 2.8f * s)
+        )
+
+        // Красная шапочка Санты (набекрень)
+        val hat = Path().apply {
+            moveTo(cx - 24f * s, headCy - 26f * s)
+            lineTo(cx + 8f * s, headCy - 66f * s)
+            lineTo(cx + 28f * s, headCy - 26f * s)
+            close()
+        }
+        drawPath(hat, color = CrimsonRibbon)
+        drawPath(hat, color = DeepInk, style = Stroke(width = 2.4f * s, join = StrokeJoin.Round))
+        drawOval(
+            color = CreamyCard,
+            topLeft = Offset(cx - 28f * s, headCy - 32f * s),
+            size = Size(56f * s, 12f * s)
+        )
+        drawCircle(color = CreamyCard, radius = 7f * s, center = Offset(cx + 10f * s, headCy - 66f * s))
+
+        // Жёлтые глаза + брови (хитрые или добрые)
+        drawCircle(color = StarlightGold, radius = 5.5f * s, center = Offset(cx - 11f * s, headCy - 6f * s))
+        drawCircle(color = StarlightGold, radius = 5.5f * s, center = Offset(cx + 11f * s, headCy - 6f * s))
+        drawCircle(color = DeepInk, radius = 2.4f * s, center = Offset(cx - 11f * s, headCy - 6f * s))
+        drawCircle(color = DeepInk, radius = 2.4f * s, center = Offset(cx + 11f * s, headCy - 6f * s))
+
+        val browShift = if (isHappy) -3f * s else 2f * s
+        drawLine(
+            color = DeepInk,
+            start = Offset(cx - 18f * s, headCy - 14f * s),
+            end = Offset(cx - 4f * s, headCy - 14f * s + browShift),
+            strokeWidth = 2.6f * s,
+            cap = StrokeCap.Round
+        )
+        drawLine(
+            color = DeepInk,
+            start = Offset(cx + 18f * s, headCy - 14f * s),
+            end = Offset(cx + 4f * s, headCy - 14f * s + browShift),
+            strokeWidth = 2.6f * s,
+            cap = StrokeCap.Round
+        )
+
+        // Улыбка
+        val smile = Path().apply {
+            moveTo(cx - 14f * s, headCy + 10f * s)
+            lineTo(cx, headCy + if (isHappy) 18f * s else 14f * s)
+            lineTo(cx + 14f * s, headCy + 10f * s)
+        }
+        drawPath(smile, color = DeepInk, style = Stroke(width = 2.4f * s, cap = StrokeCap.Round))
+    }
+
+    if (!grinch.facingRight) {
+        scale(scaleX = -1f, scaleY = 1f, pivot = center) {
+            drawBody()
+        }
+    } else {
+        drawBody()
     }
 }
 
@@ -925,13 +1240,11 @@ private fun DrawScope.drawAbyssRift(
         close()
     }
 
-    // Ореол разлома
     drawPath(
         path = riftPath,
         color = CrimsonRibbon.copy(alpha = 0.55f * openFactor),
         style = Stroke(width = 14.dp.toPx(), join = StrokeJoin.Round)
     )
-    // Тёмная бездна внутри
     drawPath(path = riftPath, color = AbyssDark.copy(alpha = 0.94f * openFactor))
     drawPath(
         path = riftPath,
@@ -967,7 +1280,6 @@ private fun DrawScope.drawKrampusHandsAndFigure(
     val ky = collisionY + 54.dp.toPx() * (1f - emerge) + pullOffset
     val s = 1.dp.toPx() * (0.75f + 0.25f * emerge)
 
-    // Рога Крампуса
     val leftHorn = Path().apply {
         moveTo(cx - 14 * s, ky - 28 * s)
         lineTo(cx - 32 * s, ky - 62 * s)
@@ -985,7 +1297,6 @@ private fun DrawScope.drawKrampusHandsAndFigure(
     drawPath(leftHorn, color = DeepInk)
     drawPath(rightHorn, color = DeepInk)
 
-    // Лохматые плечи и голова Крампуса
     drawOval(
         color = KrampusFur,
         topLeft = Offset(cx - 36 * s, ky - 8 * s),
@@ -1003,7 +1314,6 @@ private fun DrawScope.drawKrampusHandsAndFigure(
         style = Stroke(width = 2.5f * s)
     )
 
-    // Светящиеся жёлто-золотые глаза и ухмылка
     drawCircle(color = StarlightGold, radius = 4.2f * s, center = Offset(cx - 9 * s, ky - 20 * s))
     drawCircle(color = StarlightGold, radius = 4.2f * s, center = Offset(cx + 9 * s, ky - 20 * s))
     drawCircle(color = DeepInk, radius = 1.6f * s, center = Offset(cx - 9 * s, ky - 20 * s))
@@ -1016,7 +1326,6 @@ private fun DrawScope.drawKrampusHandsAndFigure(
     }
     drawPath(grin, color = CrimsonRibbon, style = Stroke(width = 2.4f * s, cap = StrokeCap.Round))
 
-    // Длинные когтистые лапы, тянущиеся вверх
     val reachY = ky - 58 * s * emerge
     drawLine(
         color = KrampusFur,
@@ -1032,7 +1341,6 @@ private fun DrawScope.drawKrampusHandsAndFigure(
         strokeWidth = 9 * s,
         cap = StrokeCap.Round
     )
-    // Когти
     for (c in -1..1) {
         drawLine(
             color = CreamyCard,
