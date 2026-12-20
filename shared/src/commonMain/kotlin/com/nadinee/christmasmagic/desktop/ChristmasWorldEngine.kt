@@ -378,7 +378,7 @@ object ChristmasWorldEngine {
                         nextPhase = GrinchPhase.WAITING
                         nextTimer = 0f
                         nextFacing = false
-                        nextSpeech = "Зовите меня и пусть Санта уйдёт!"
+                        nextSpeech = "Позовите меня или пусть Санта уйдёт!"
                     }
                 }
             }
@@ -397,11 +397,11 @@ object ChristmasWorldEngine {
                 nextSpeech = when {
                     g.calledFriends && !nextSantaLeft -> "Хм, мило... но Санта ещё тут!"
                     !g.calledFriends && nextSantaLeft -> "Санта ушёл... а позвать меня?"
-                    else -> "Не отдам, пока Санта тут и меня не позовут!"
+                    else -> "Не отдам, пока не позовёте или Санта не уйдёт!"
                 }
 
                 // Оба условия выполнены -> Гринч смягчается и возвращает праздник!
-                if (g.calledFriends && nextSantaLeft) {
+                if (g.calledFriends || nextSantaLeft) {
                     nextPhase = GrinchPhase.RETURNING
                     nextTimer = 0f
                     nextFacing = treeSpotX > nextX
@@ -524,10 +524,14 @@ object ChristmasWorldEngine {
 
     fun callGrinchFriends(world: WorldState): WorldState {
         val g = world.grinch ?: return world
-        if (g.phase != GrinchPhase.WAITING) return world
-        return world.copy(
-            grinch = g.copy(calledFriends = true)
+        val updated = g.copy(
+            calledFriends = true,
+            phase = GrinchPhase.RETURNING,
+            timerSec = 0f,
+            santaWalkingOut = false,
+            speech = "Давайте дружить! Возвращаю всё!"
         )
+        return world.copy(grinch = updated)
     }
 
     fun sendSantaAwayForGrinch(world: WorldState): WorldState {

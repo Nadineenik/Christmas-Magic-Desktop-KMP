@@ -81,6 +81,17 @@ private data class SnowflakeParticle(
     val swaySpeed: Float
 )
 
+private data class DecorativeEffectParticle(
+    val xDp: Float,
+    val yDp: Float,
+    val vxDp: Float,
+    val vyDp: Float,
+    val sizeDp: Float,
+    val ageSec: Float,
+    val maxAgeSec: Float,
+    val isFrost: Boolean
+)
+
 fun main() = application {
     val workArea = remember {
         GraphicsEnvironment.getLocalGraphicsEnvironment().maximumWindowBounds
@@ -145,6 +156,32 @@ private fun DesktopOverlayContent(
     val snowBitmap = remember { getBitmap("snowflake_256.png") }
     val giftBitmap = remember { getBitmap("gift_256.png") }
 
+    val sparklesBitmap = remember { getBitmap("sparkles_256.png") }
+    val glowOrbBitmap = remember { getBitmap("gloworb_256.png") }
+    val frostPuffBitmap = remember { getBitmap("frostpuff_256.png") }
+    val bellBitmap = remember { getBitmap("bell_256.png") }
+    val pineconeBitmap = remember { getBitmap("pinecone_256.png") }
+    val ornamentBitmap = remember { getBitmap("ornament_256.png") }
+    val candyCaneBitmap = remember { getBitmap("candycane_256.png") }
+
+    var effects by remember { mutableStateOf(emptyList<DecorativeEffectParticle>()) }
+
+    fun spawnSparkles(centerXDp: Float, centerYDp: Float, count: Int = 7) {
+        val burst = List(count) {
+            DecorativeEffectParticle(
+                xDp = centerXDp + (Random.nextFloat() - 0.5f) * 44f,
+                yDp = centerYDp + (Random.nextFloat() - 0.5f) * 32f,
+                vxDp = (Random.nextFloat() - 0.5f) * 95f,
+                vyDp = -35f - Random.nextFloat() * 75f,
+                sizeDp = 18f + Random.nextFloat() * 14f,
+                ageSec = 0f,
+                maxAgeSec = 0.65f + Random.nextFloat() * 0.25f,
+                isFrost = false
+            )
+        }
+        effects = (effects + burst).takeLast(48)
+    }
+
     val snowflakes = remember {
         List(30) {
             SnowflakeParticle(
@@ -176,6 +213,43 @@ private fun DesktopOverlayContent(
                         flake.yDp = -20f
                         flake.xDp = Random.nextFloat() * screenWidthDp
                     }
+                }
+            }
+            if (tick % 7 == 0 && !world.isPaused && !world.isSleeping) {
+                val puffs = world.actors
+                    .filter {
+                        it.visible && !it.eliminatedByKrampus &&
+                                (it.pose == ActorPose.RUN || it.pose == ActorPose.JUMP)
+                    }
+                    .map { actor ->
+                        val h = actor.baseHeightDp * world.scaleMultiplier
+                        val w = h * (240f / 280f)
+                        val footX = if (actor.facingRight) actor.xDp + w * 0.24f else actor.xDp + w * 0.76f
+                        val footY = screenHeightDp - 14f + actor.yOffsetDp + actor.dodgeYDp
+                        DecorativeEffectParticle(
+                            xDp = footX,
+                            yDp = footY,
+                            vxDp = if (actor.facingRight) -28f else 28f,
+                            vyDp = -18f - Random.nextFloat() * 14f,
+                            sizeDp = 24f * world.scaleMultiplier,
+                            ageSec = 0f,
+                            maxAgeSec = 0.55f,
+                            isFrost = true
+                        )
+                    }
+                if (puffs.isNotEmpty()) {
+                    effects = (effects + puffs).takeLast(48)
+                }
+            }
+            if (effects.isNotEmpty()) {
+                effects = effects.mapNotNull { e ->
+                    val nextAge = e.ageSec + 0.033f
+                    if (nextAge >= e.maxAgeSec) null
+                    else e.copy(
+                        xDp = e.xDp + e.vxDp * 0.033f,
+                        yDp = e.yDp + e.vyDp * 0.033f,
+                        ageSec = nextAge
+                    )
                 }
             }
         }
@@ -258,10 +332,23 @@ private fun DesktopOverlayContent(
         }
 
         // Сосульки и гирлянда
+//        if (world.showIcicles || world.showGarland) {
+//            Canvas(modifier = Modifier.fillMaxSize()) {
+//                if (world.showIcicles) drawScreenIcicles(totalTimeSec)
+//                if (world.showGarland) drawScreenGarland(totalTimeSec)
+//            }
+//        }
         if (world.showIcicles || world.showGarland) {
             Canvas(modifier = Modifier.fillMaxSize()) {
                 if (world.showIcicles) drawScreenIcicles(totalTimeSec)
-                if (world.showGarland) drawScreenGarland(totalTimeSec)
+                if (world.showGarland) {
+                    drawScreenGarland(
+                        timeSec = totalTimeSec,
+                        pineconeBitmap = pineconeBitmap,
+                        ornamentBitmap = ornamentBitmap,
+                        candyCaneBitmap = candyCaneBitmap
+                    )
+                }
             }
         }
 
@@ -301,6 +388,47 @@ private fun DesktopOverlayContent(
                         )
                     }
             )
+        }
+
+        // Мягкое сияние вокруг ёлочки, подарка и доброго Гринча
+        if (glowOrbBitmap != null) {
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                val g = world.grinch
+                val treeActor = world.actors.firstOrNull {
+                    it.id == CharacterKind.TREE && it.visible && !it.eliminatedByKrampus &&
+                            !(g != null && g.stolenTree)
+                }
+                if (treeActor != null) {
+                    val h = treeActor.baseHeightDp * world.scaleMultiplier
+                    val w = h * (240f / 280f)
+                    val cx = treeActor.xDp + w / 2f
+                    val cy = screenHeightDp - 4f + treeActor.yOffsetDp + treeActor.dodgeYDp - h * 0.55f
+                    drawGlowOrbsAround(glowOrbBitmap, cx, cy, h * 0.48f, totalTimeSec, density)
+                }
+                if (world.giftVisible) {
+                    val giftSize = (70f * world.scaleMultiplier).coerceIn(44f, 96f)
+                    drawGlowOrbsAround(
+                        glowOrbBitmap,
+                        world.giftXDp + giftSize / 2f,
+                        screenHeightDp - 16f + world.giftYDp - giftSize / 2f,
+                        giftSize * 0.65f,
+                        totalTimeSec + 1.5f,
+                        density
+                    )
+                }
+                if (g != null && (g.phase == GrinchPhase.RETURNING || g.calledFriends)) {
+                    val gh = 195f * world.scaleMultiplier
+                    val gw = gh * (240f / 280f)
+                    drawGlowOrbsAround(
+                        glowOrbBitmap,
+                        g.xDp + gw / 2f,
+                        screenHeightDp - 4f - gh * 0.55f,
+                        gh * 0.45f,
+                        totalTimeSec + 2.2f,
+                        density
+                    )
+                }
+            }
         }
 
         // Персонажи
@@ -376,7 +504,12 @@ private fun DesktopOverlayContent(
                             .pointerInput(actor.id) {
                                 detectTapGestures(
                                     onTap = {
+                                        //world = ChristmasWorldEngine.onCharacterTapped(world, actor.id)
                                         world = ChristmasWorldEngine.onCharacterTapped(world, actor.id)
+                                        spawnSparkles(
+                                            centerXDp = actor.xDp + widthDp / 2f,
+                                            centerYDp = screenHeightDp - 4f + actor.yOffsetDp + actor.dodgeYDp - scaledHeightDp * 0.55f
+                                        )
                                     }
                                 )
                             }
@@ -450,7 +583,12 @@ private fun DesktopOverlayContent(
                         .pointerInput(Unit) {
                             detectTapGestures(
                                 onTap = {
+//                                    world = ChristmasWorldEngine.callGrinchFriends(world)
                                     world = ChristmasWorldEngine.callGrinchFriends(world)
+                                    world.grinch?.let { g ->
+                                        val gh = 195f * world.scaleMultiplier
+                                        spawnSparkles(g.xDp + gh * (240f / 280f) / 2f, screenHeightDp - gh * 0.55f, count = 10)
+                                    }
                                 }
                             )
                         }
@@ -479,6 +617,49 @@ private fun DesktopOverlayContent(
             }
         }
 
+        // Искры, морозный пар и колокольчик оленя
+        if (effects.isNotEmpty() || bellBitmap != null) {
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                effects.forEach { e ->
+                    val bmp = if (e.isFrost) frostPuffBitmap else sparklesBitmap
+                    if (bmp != null) {
+                        val life = (1f - e.ageSec / e.maxAgeSec).coerceIn(0f, 1f)
+                        val pxSize = (e.sizeDp * (0.7f + 0.4f * (1f - life)) * density).roundToInt().coerceAtLeast(8)
+                        drawImage(
+                            image = bmp,
+                            dstOffset = IntOffset(
+                                (e.xDp * density).roundToInt() - pxSize / 2,
+                                (e.yDp * density).roundToInt() - pxSize / 2
+                            ),
+                            dstSize = IntSize(pxSize, pxSize),
+                            alpha = life
+                        )
+                    }
+                }
+
+                if (bellBitmap != null) {
+                    val deer = world.actors.firstOrNull {
+                        it.id == CharacterKind.REINDEER && it.visible && !it.eliminatedByKrampus &&
+                                (it.speech != null || world.activeScene == ActiveScene.TREE_DEER_REUNION)
+                    }
+                    if (deer != null) {
+                        val h = deer.baseHeightDp * world.scaleMultiplier
+                        val w = h * (240f / 280f)
+                        val jingleX = sin(totalTimeSec * 9f) * 4.dp.toPx()
+                        val bellPx = (28f * world.scaleMultiplier * density).roundToInt().coerceAtLeast(16)
+                        val bx = ((deer.xDp + w * 0.5f) * density + jingleX).roundToInt() - bellPx / 2
+                        val by = ((screenHeightDp - 4f + deer.yOffsetDp + deer.dodgeYDp - h - 18f) * density).roundToInt()
+                        drawImage(
+                            image = bellBitmap,
+                            dstOffset = IntOffset(bx, by),
+                            dstSize = IntSize(bellPx, bellPx),
+                            alpha = 0.95f
+                        )
+                    }
+                }
+            }
+        }
+
         StorybookControlDock(
             world = world,
             collapsed = dockCollapsed,
@@ -504,14 +685,22 @@ private fun DesktopOverlayContent(
             onToggleSnow = { world = ChristmasWorldEngine.toggleSnow(world) },
             onToggleGarland = { world = ChristmasWorldEngine.toggleGarland(world) },
             onToggleIcicles = { world = ChristmasWorldEngine.toggleIcicles(world) },
-            onToggleGift = { world = ChristmasWorldEngine.toggleGift(world) },
+            onToggleGift = { val willShow = !world.giftVisible
+                world = ChristmasWorldEngine.toggleGift(world)
+                if (willShow) {
+                    spawnSparkles(world.giftXDp + 35f, screenHeightDp - 48f + world.giftYDp, count = 9)
+                } },
             onScaleChange = { newScale ->
                 world = ChristmasWorldEngine.setScaleMultiplier(world, newScale)
             },
             onTriggerScene = { world = ChristmasWorldEngine.triggerScene(world, it) },
             onStopScene = { world = ChristmasWorldEngine.stopScene(world) },
             onToggleAutoScenes = { world = ChristmasWorldEngine.toggleAutoScenes(world) },
-            onCallGrinch = { world = ChristmasWorldEngine.callGrinchFriends(world) },
+            onCallGrinch = { world = ChristmasWorldEngine.callGrinchFriends(world)
+                world.grinch?.let { g ->
+                    val gh = 195f * world.scaleMultiplier
+                    spawnSparkles(g.xDp + gh * (240f / 280f) / 2f, screenHeightDp - gh * 0.55f, count = 10)
+                } },
             onSendSantaAway = { world = ChristmasWorldEngine.sendSantaAwayForGrinch(world) },
             onExit = onExit
         )
@@ -681,7 +870,7 @@ private fun StorybookControlDock(
                                 .background(WarmParchment.copy(alpha = 0.7f))
                                 .padding(9.dp)
                         ) {
-                            SectionCaption("УСЛОВИЯ ВОЗВРАТА ГРИНЧА")
+                            SectionCaption("ВОЗВРАТ ВЕЩЕЙ (ДОСТАТОЧНО ОДНОГО)")
                             Row(
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                                 modifier = Modifier.fillMaxWidth()
@@ -1486,7 +1675,35 @@ private fun DrawScope.drawScreenIcicles(timeSec: Float) {
     }
 }
 
-private fun DrawScope.drawScreenGarland(timeSec: Float) {
+private fun DrawScope.drawGlowOrbsAround(
+    bitmap: ImageBitmap,
+    centerXDp: Float,
+    centerYDp: Float,
+    radiusDp: Float,
+    timeSec: Float,
+    density: Float
+) {
+    for (i in 0 until 3) {
+        val phase = timeSec * 1.9f + i * 2.1f
+        val ox = (centerXDp + sin(phase) * radiusDp * 0.65f) * density
+        val oy = (centerYDp + sin(phase * 1.3f + 1f) * radiusDp * 0.45f) * density
+        val sizePx = ((22f + i * 4f) * density).roundToInt().coerceAtLeast(12)
+        val alpha = 0.35f + 0.4f * (0.5f + 0.5f * sin(timeSec * 2.8f + i * 1.7f))
+        drawImage(
+            image = bitmap,
+            dstOffset = IntOffset(ox.roundToInt() - sizePx / 2, oy.roundToInt() - sizePx / 2),
+            dstSize = IntSize(sizePx, sizePx),
+            alpha = alpha
+        )
+    }
+}
+
+private fun DrawScope.drawScreenGarland(
+    timeSec: Float,
+    pineconeBitmap: ImageBitmap? = null,
+    ornamentBitmap: ImageBitmap? = null,
+    candyCaneBitmap: ImageBitmap? = null
+) {
     val bulbColors = listOf(CrimsonRibbon, StarlightGold, IceBlue, CozyGinger)
     val swagWidthPx = 128.dp.toPx()
     val sagPx = 22.dp.toPx()
@@ -1524,6 +1741,20 @@ private fun DrawScope.drawScreenGarland(timeSec: Float) {
                 outlineWidth = outlineStroke
             )
             bulbIdx++
+        }
+
+        // Подвесные игрушки (шар / карамельная трость) в центре каждого провиса
+        val toyBmp = if (s % 2 == 0) ornamentBitmap else candyCaneBitmap
+        if (toyBmp != null) {
+            val sway = sin(timeSec * 2.1f + s * 1.3f) * 3.dp.toPx()
+            val toyPx = 28.dp.toPx().roundToInt().coerceAtLeast(16)
+            val tx = (x0 + actualSwagW * 0.5f + sway).roundToInt() - toyPx / 2
+            val ty = (4.dp.toPx() + sagPx + 6.dp.toPx()).roundToInt()
+            drawImage(
+                image = toyBmp,
+                dstOffset = IntOffset(tx, ty),
+                dstSize = IntSize(toyPx, toyPx)
+            )
         }
     }
 
@@ -1563,8 +1794,30 @@ private fun DrawScope.drawScreenGarland(timeSec: Float) {
             }
         }
     }
-}
 
+    // Еловые ветки с шишками по верхним углам экрана
+    if (pineconeBitmap != null) {
+        val cornerPx = 74.dp.toPx().roundToInt().coerceAtLeast(36)
+        drawImage(
+            image = pineconeBitmap,
+            dstOffset = IntOffset(4.dp.toPx().roundToInt(), 2.dp.toPx().roundToInt()),
+            dstSize = IntSize(cornerPx, cornerPx)
+        )
+        val rightX = (size.width - cornerPx - 4.dp.toPx()).roundToInt()
+        val rightY = 2.dp.toPx().roundToInt()
+        scale(
+            scaleX = -1f,
+            scaleY = 1f,
+            pivot = Offset(rightX + cornerPx / 2f, rightY + cornerPx / 2f)
+        ) {
+            drawImage(
+                image = pineconeBitmap,
+                dstOffset = IntOffset(rightX, rightY),
+                dstSize = IntSize(cornerPx, cornerPx)
+            )
+        }
+    }
+}
 private fun DrawScope.drawTwinklingBulb(
     center: Offset,
     color: Color,
