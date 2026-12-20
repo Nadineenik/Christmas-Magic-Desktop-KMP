@@ -98,6 +98,7 @@ data class WorldState(
     val krampusEvent: KrampusEvent? = null,
     val krampusWinner: CharacterKind? = null,
     val krampusWinnerTimerSec: Float = 0f,
+    val showCountdown: Boolean = false,
     val grinch: GrinchState? = null
 )
 
@@ -1013,4 +1014,6 @@ object ChristmasWorldEngine {
     fun toggleGarland(world: WorldState): WorldState = world.copy(showGarland = !world.showGarland)
 
     fun toggleIcicles(world: WorldState): WorldState = world.copy(showIcicles = !world.showIcicles)
+
+    fun toggleCountdown(world: WorldState): WorldState = world.copy(showCountdown = !world.showCountdown)
 }

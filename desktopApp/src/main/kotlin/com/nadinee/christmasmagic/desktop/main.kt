@@ -52,6 +52,11 @@ import java.awt.Window as AwtWindow
 import kotlin.math.roundToInt
 import kotlin.math.sin
 import kotlin.random.Random
+import androidx.compose.animation.core.animateFloatAsState
+import java.time.Duration
+import java.time.LocalDateTime
+import kotlin.math.PI
+import kotlin.math.cos
 
 private val DeepInk = Color(0xFF3A261E)
 private val MutedInk = Color(0xFF7B5E4B)
@@ -147,6 +152,15 @@ private fun DesktopOverlayContent(
     var dockHeightDp by remember { mutableStateOf(310f) }
     var dockCollapsed by remember { mutableStateOf(false) }
     var isDockDragged by remember { mutableStateOf(false) }
+    var countdownXDp by remember { mutableStateOf(28f) }
+    var countdownYDp by remember { mutableStateOf(44f) }
+    var countdownWidthDp by remember { mutableStateOf(270f) }
+    var countdownHeightDp by remember { mutableStateOf(102f) }
+    var isCountdownDragged by remember { mutableStateOf(false) }
+    var isOverAppWindow by remember { mutableStateOf(false) }
+    var countdownText by remember { mutableStateOf("") }
+    var countdownDays by remember { mutableStateOf(0L) }
+    var isNewYearNow by remember { mutableStateOf(false) }
 
     val bitmapCache = remember { mutableMapOf<String, ImageBitmap?>() }
     fun getBitmap(fileName: String): ImageBitmap? {
@@ -255,6 +269,34 @@ private fun DesktopOverlayContent(
         }
     }
 
+    LaunchedEffect(world.showCountdown, awtWindow) {
+        if (!world.showCountdown) {
+            isOverAppWindow = false
+            return@LaunchedEffect
+        }
+        while (true) {
+            val now = LocalDateTime.now()
+            if (now.monthValue == 1 && now.dayOfMonth == 1) {
+                isNewYearNow = true
+                countdownDays = 0L
+                countdownText = "С Новым годом!"
+            } else {
+                isNewYearNow = false
+                val target = LocalDateTime.of(now.year + 1, 1, 1, 0, 0, 0)
+                val diff = Duration.between(now, target)
+                val totalSec = diff.seconds.coerceAtLeast(0L)
+                val days = totalSec / 86_400L
+                val hours = (totalSec % 86_400L) / 3_600L
+                val mins = (totalSec % 3_600L) / 60L
+                val secs = totalSec % 60L
+                countdownDays = days
+                countdownText = String.format("%02d:%02d:%02d", hours, mins, secs)
+            }
+            isOverAppWindow = WindowsOverlayHelper.isForegroundAppWindow(awtWindow)
+            delay(350L)
+        }
+    }
+
     LaunchedEffect(awtWindow) {
         while (true) {
             delay(30L)
@@ -304,10 +346,13 @@ private fun DesktopOverlayContent(
             val overDock = cx in (dockXDp - 6f)..(dockXDp + dockWidthDp + 6f) &&
                     cy in (dockYDp - 6f)..(dockYDp + dockHeightDp + 6f)
 
-            val anyDragging = isDockDragged || world.isGiftDragging || world.actors.any { it.isDragging }
+            val overCountdown = world.showCountdown &&
+                    cx in (countdownXDp - 6f)..(countdownXDp + countdownWidthDp + 6f) &&
+                    cy in (countdownYDp - 6f)..(countdownYDp + countdownHeightDp + 6f)
+            val anyDragging = isDockDragged || isCountdownDragged || world.isGiftDragging || world.actors.any { it.isDragging }
             WindowsOverlayHelper.setClickThrough(
                 awtWindow,
-                !(overActor || overGrinch || overGift || overDock || anyDragging)
+                !(overActor || overGrinch || overGift || overDock || overCountdown || anyDragging)
             )
         }
     }
@@ -660,6 +705,31 @@ private fun DesktopOverlayContent(
             }
         }
 
+        if (world.showCountdown && countdownText.isNotEmpty()) {
+            NewYearCountdownWidget(
+                days = countdownDays,
+                timeText = countdownText,
+                isNewYear = isNewYearNow,
+                overWindow = isOverAppWindow,
+                timeSec = totalTimeSec,
+                xDp = countdownXDp,
+                yDp = countdownYDp,
+                onDrag = { dxPx, dyPx ->
+                    countdownXDp = (countdownXDp + dxPx / density)
+                        .coerceIn(8f, (screenWidthDp - countdownWidthDp - 8f).coerceAtLeast(8f))
+                    countdownYDp = (countdownYDp + dyPx / density)
+                        .coerceIn(8f, (screenHeightDp - countdownHeightDp - 8f).coerceAtLeast(8f))
+                },
+                onDragStateChange = { isCountdownDragged = it },
+                onSizeMeasured = { wPx, hPx ->
+                    countdownWidthDp = wPx / density
+                    countdownHeightDp = hPx / density
+                    countdownXDp = countdownXDp.coerceIn(8f, (screenWidthDp - countdownWidthDp - 8f).coerceAtLeast(8f))
+                    countdownYDp = countdownYDp.coerceIn(8f, (screenHeightDp - countdownHeightDp - 8f).coerceAtLeast(8f))
+                }
+            )
+        }
+
         StorybookControlDock(
             world = world,
             collapsed = dockCollapsed,
@@ -702,6 +772,7 @@ private fun DesktopOverlayContent(
                     spawnSparkles(g.xDp + gh * (240f / 280f) / 2f, screenHeightDp - gh * 0.55f, count = 10)
                 } },
             onSendSantaAway = { world = ChristmasWorldEngine.sendSantaAwayForGrinch(world) },
+            onToggleCountdown = { world = ChristmasWorldEngine.toggleCountdown(world) },
             onExit = onExit
         )
     }
@@ -730,6 +801,7 @@ private fun StorybookControlDock(
     onToggleAutoScenes: () -> Unit,
     onCallGrinch: () -> Unit,
     onSendSantaAway: () -> Unit,
+    onToggleCountdown: () -> Unit,
     onExit: () -> Unit
 ) {
     Surface(
@@ -964,6 +1036,14 @@ private fun StorybookControlDock(
                                 modifier = Modifier.weight(1f),
                                 onClick = onToggleIcicles
                             )
+                            ActionPill(
+                                label = "До НГ",
+                                active = world.showCountdown,
+                                activeBg = PineLeaf,
+                                activeFg = Color.White,
+                                modifier = Modifier.weight(1f),
+                                onClick = onToggleCountdown
+                            )
                         }
                     }
 
@@ -1080,6 +1160,188 @@ private fun StorybookControlDock(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun NewYearCountdownWidget(
+    days: Long,
+    timeText: String,
+    isNewYear: Boolean,
+    overWindow: Boolean,
+    timeSec: Float,
+    xDp: Float,
+    yDp: Float,
+    onDrag: (Float, Float) -> Unit,
+    onDragStateChange: (Boolean) -> Unit,
+    onSizeMeasured: (Int, Int) -> Unit
+) {
+    val overlayBlend by animateFloatAsState(targetValue = if (overWindow) 1f else 0f)
+    val frameAlpha = 1f - overlayBlend
+
+    Box(
+        modifier = Modifier
+            .offset(x = xDp.dp, y = yDp.dp)
+            .onSizeChanged { onSizeMeasured(it.width, it.height) }
+            .pointerInput(Unit) {
+                detectDragGestures(
+                    onDragStart = { onDragStateChange(true) },
+                    onDragEnd = { onDragStateChange(false) },
+                    onDragCancel = { onDragStateChange(false) },
+                    onDrag = { change, dragAmount ->
+                        change.consume()
+                        onDrag(dragAmount.x, dragAmount.y)
+                    }
+                )
+            }
+    ) {
+        Surface(
+            color = if (overWindow) {
+                Color(0xFF1D2C1B).copy(alpha = 0.24f)
+            } else {
+                Color(0xFF2B4D26).copy(alpha = 0.94f)
+            },
+            shape = RoundedCornerShape(18.dp),
+            border = BorderStroke(
+                width = if (overWindow) 1.dp else 2.dp,
+                color = StarlightGold.copy(alpha = if (overWindow) 0.28f else 0.92f)
+            ),
+            shadowElevation = if (overWindow) 0.dp else 8.dp
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.padding(
+                    horizontal = if (overWindow) 12.dp else 14.dp,
+                    vertical = if (overWindow) 8.dp else 10.dp
+                )
+            ) {
+                if (frameAlpha > 0.35f) {
+                    Canvas(
+                        modifier = Modifier
+                            .size(width = 42.dp, height = 54.dp)
+                            .graphicsLayer(alpha = frameAlpha)
+                    ) {
+                        drawMiniCountdownTree(timeSec)
+                    }
+                } else {
+                    Canvas(modifier = Modifier.size(34.dp)) {
+                        drawMiniFirework(timeSec, phaseOffset = 0f)
+                    }
+                }
+
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    if (!isNewYear && frameAlpha > 0.35f) {
+                        Text(
+                            text = "ДО НОВОГО ГОДА",
+                            color = WarmParchment.copy(alpha = frameAlpha),
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = 1.sp
+                        )
+                    }
+
+                    Row(
+                        verticalAlignment = Alignment.Bottom,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        if (!isNewYear) {
+                            Text(
+                                text = "$days дн.",
+                                color = StarlightGold.copy(alpha = if (overWindow) 0.80f else 1f),
+                                fontFamily = FontFamily.Serif,
+                                fontSize = if (overWindow) 20.sp else 22.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                        Text(
+                            text = timeText,
+                            color = if (overWindow) {
+                                Color.White.copy(alpha = 0.82f)
+                            } else {
+                                CreamyCard
+                            },
+                            fontFamily = if (isNewYear) FontFamily.Serif else FontFamily.Monospace,
+                            fontSize = if (overWindow) 20.sp else 22.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+
+                if (overWindow || isNewYear) {
+                    Canvas(modifier = Modifier.size(34.dp)) {
+                        drawMiniFirework(timeSec, phaseOffset = 1.7f)
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun DrawScope.drawMiniCountdownTree(timeSec: Float) {
+    val cx = size.width / 2f
+    val bottom = size.height - 4.dp.toPx()
+
+    drawRect(
+        color = CozyGinger,
+        topLeft = Offset(cx - 4.dp.toPx(), bottom - 9.dp.toPx()),
+        size = Size(8.dp.toPx(), 9.dp.toPx())
+    )
+
+    val layers = listOf(
+        Triple(bottom - 7.dp.toPx(), bottom - 24.dp.toPx(), 19.dp.toPx()),
+        Triple(bottom - 18.dp.toPx(), bottom - 34.dp.toPx(), 15.dp.toPx()),
+        Triple(bottom - 28.dp.toPx(), bottom - 44.dp.toPx(), 11.dp.toPx())
+    )
+    layers.forEach { (baseY, topY, halfW) ->
+        val path = Path().apply {
+            moveTo(cx, topY)
+            lineTo(cx - halfW, baseY)
+            lineTo(cx + halfW, baseY)
+            close()
+        }
+        drawPath(path, color = PineLeaf)
+        drawPath(path, color = DeepInk, style = Stroke(width = 1.2.dp.toPx(), join = StrokeJoin.Round))
+    }
+
+    val twinkle = 0.55f + 0.45f * sin(timeSec * 3.2f)
+    drawCircle(color = StarlightGold.copy(alpha = 0.4f * twinkle), radius = 6.dp.toPx(), center = Offset(cx, bottom - 46.dp.toPx()))
+    drawCircle(color = StarlightGold, radius = 3.2.dp.toPx(), center = Offset(cx, bottom - 46.dp.toPx()))
+    drawCircle(color = CrimsonRibbon.copy(alpha = 0.9f), radius = 2.dp.toPx(), center = Offset(cx - 6.dp.toPx(), bottom - 15.dp.toPx()))
+    drawCircle(color = IceBlue.copy(alpha = 0.9f), radius = 2.dp.toPx(), center = Offset(cx + 5.dp.toPx(), bottom - 24.dp.toPx()))
+    drawCircle(color = StarlightGold.copy(alpha = twinkle), radius = 1.8.dp.toPx(), center = Offset(cx - 3.dp.toPx(), bottom - 32.dp.toPx()))
+}
+
+private fun DrawScope.drawMiniFirework(timeSec: Float, phaseOffset: Float) {
+    val cycle = ((timeSec * 0.85f + phaseOffset) % 1.4f)
+    val p = (cycle / 1.4f).coerceIn(0f, 1f)
+    val fade = (1f - p).coerceIn(0f, 1f)
+    val cx = size.width / 2f
+    val cy = size.height / 2f
+    val maxR = size.minDimension * 0.46f
+    val colors = listOf(StarlightGold, CrimsonRibbon, IceBlue, CreamyCard)
+
+    for (i in 0 until 8) {
+        val angle = (i * 2.0 * PI / 8.0)
+        val rStart = maxR * p * 0.35f
+        val rEnd = maxR * (0.2f + p * 0.8f)
+        val sx = cx + cos(angle).toFloat() * rStart
+        val sy = cy + sin(angle).toFloat() * rStart
+        val ex = cx + cos(angle).toFloat() * rEnd
+        val ey = cy + sin(angle).toFloat() * rEnd
+        val col = colors[i % colors.size].copy(alpha = 0.85f * fade)
+        drawLine(
+            color = col,
+            start = Offset(sx, sy),
+            end = Offset(ex, ey),
+            strokeWidth = 2.dp.toPx(),
+            cap = StrokeCap.Round
+        )
+        drawCircle(
+            color = CreamyCard.copy(alpha = 0.75f * fade),
+            radius = 1.4.dp.toPx(),
+            center = Offset(ex, ey)
+        )
     }
 }
 
