@@ -177,6 +177,10 @@ private fun DesktopOverlayContent(
     val pineconeBitmap = remember { getBitmap("pinecone_256.png") }
     val ornamentBitmap = remember { getBitmap("ornament_256.png") }
     val candyCaneBitmap = remember { getBitmap("candycane_256.png") }
+    val driftHeights = remember { FloatArray(48) }
+    var driftVersion by remember { mutableStateOf(0) }
+    var snowplowXDp by remember { mutableStateOf<Float?>(null) }
+    var snowplowCollected by remember { mutableStateOf(0f) }
 
     var effects by remember { mutableStateOf(emptyList<DecorativeEffectParticle>()) }
 
@@ -220,15 +224,6 @@ private fun DesktopOverlayContent(
             if (tick % 6 == 0) {
                 frameIndex = (frameIndex + 1) % 4
             }
-            if (world.showSnow) {
-                snowflakes.forEach { flake ->
-                    flake.yDp += flake.speedDpPerSec * 0.033f
-                    if (flake.yDp > screenHeightDp + 20f) {
-                        flake.yDp = -20f
-                        flake.xDp = Random.nextFloat() * screenWidthDp
-                    }
-                }
-            }
             if (tick % 7 == 0 && !world.isPaused && !world.isSleeping) {
                 val puffs = world.actors
                     .filter {
@@ -265,6 +260,80 @@ private fun DesktopOverlayContent(
                         ageSec = nextAge
                     )
                 }
+            }
+            if (world.showSnow) {
+                val colW = screenWidthDp / driftHeights.size
+                snowflakes.forEach { flake ->
+                    flake.yDp += flake.speedDpPerSec * 0.033f
+                    if (flake.yDp > screenHeightDp - 6f) {
+                        val col = (flake.xDp / colW).toInt().coerceIn(0, driftHeights.lastIndex)
+                        driftHeights[col] = (driftHeights[col] + 1.2f).coerceAtMost(46f)
+                        if (col > 0) driftHeights[col - 1] = (driftHeights[col - 1] + 0.55f).coerceAtMost(46f)
+                        if (col < driftHeights.lastIndex) driftHeights[col + 1] = (driftHeights[col + 1] + 0.55f).coerceAtMost(46f)
+                        flake.yDp = -20f
+                        flake.xDp = Random.nextFloat() * screenWidthDp
+                    }
+                }
+                for (i in driftHeights.indices) {
+                    val wave = 0.7f + 0.3f * sin(i * 0.45f)
+                    driftHeights[i] = (driftHeights[i] + 0.22f * wave * 0.033f * 3f).coerceAtMost(46f)
+                }
+                driftVersion++
+            } else {
+                var changed = false
+                for (i in driftHeights.indices) {
+                    if (driftHeights[i] > 0f) {
+                        driftHeights[i] = (driftHeights[i] - 3.2f * 0.033f).coerceAtLeast(0f)
+                        changed = true
+                    }
+                }
+                if (changed) driftVersion++
+            }
+
+            // Выезд новогодней снегоуборочной машинки, когда сугробы выросли
+            val currentPlowX = snowplowXDp
+            if (currentPlowX == null) {
+                var sum = 0f
+                for (h in driftHeights) sum += h
+                val avgDrift = sum / driftHeights.size
+                if (avgDrift >= 8f) {
+                    snowplowXDp = -180f
+                    snowplowCollected = 0f
+                }
+            } else {
+                val plowScale = world.scaleMultiplier.coerceIn(0.75f, 1.15f)
+                val nextX = currentPlowX + 165f * 0.033f
+                val bladeX = nextX + 148f * plowScale
+                val colW = screenWidthDp / driftHeights.size
+                var clearedThisTick = 0f
+
+                for (i in driftHeights.indices) {
+                    val colCenterX = (i + 0.5f) * colW
+                    if (colCenterX in (nextX + 10f)..bladeX && driftHeights[i] > 0f) {
+                        clearedThisTick += driftHeights[i]
+                        driftHeights[i] = 0f
+                    }
+                }
+
+                if (clearedThisTick > 0.2f) {
+                    snowplowCollected = (snowplowCollected + clearedThisTick * 0.015f).coerceAtMost(1f)
+                    driftVersion++
+                    if (tick % 2 == 0) {
+                        val spray = DecorativeEffectParticle(
+                            xDp = bladeX - 4f,
+                            yDp = screenHeightDp - 22f * plowScale,
+                            vxDp = 45f + Random.nextFloat() * 55f,
+                            vyDp = -65f - Random.nextFloat() * 55f,
+                            sizeDp = (18f + Random.nextFloat() * 10f) * plowScale,
+                            ageSec = 0f,
+                            maxAgeSec = 0.5f,
+                            isFrost = true
+                        )
+                        effects = (effects + spray).takeLast(48)
+                    }
+                }
+
+                snowplowXDp = if (nextX > screenWidthDp + 90f) null else nextX
             }
         }
     }
@@ -473,6 +542,14 @@ private fun DesktopOverlayContent(
                         density
                     )
                 }
+            }
+        }
+
+        // Сугробы внизу экрана
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val v = driftVersion
+            if (v >= 0) {
+                drawSnowdrifts(driftHeights)
             }
         }
 
@@ -704,6 +781,19 @@ private fun DesktopOverlayContent(
                 }
             }
         }
+
+        // Новогодняя снегоуборочная машинка (теперь СНАРУЖИ Canvas!)
+        snowplowXDp?.let { plowX ->
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                drawFestiveSnowplow(
+                    xDp = plowX,
+                    scaleMultiplier = world.scaleMultiplier.coerceIn(0.75f, 1.15f),
+                    collectedRatio = snowplowCollected,
+                    timeSec = totalTimeSec
+                )
+            }
+        }
+
 
         if (world.showCountdown && countdownText.isNotEmpty()) {
             NewYearCountdownWidget(
@@ -2153,5 +2243,233 @@ private fun loadResourceBitmap(fileName: String): ImageBitmap? {
     return stream.use { input ->
         val bytes = input.readBytes()
         SkiaImage.makeFromEncoded(bytes).toComposeImageBitmap()
+    }
+}
+
+private fun DrawScope.drawSnowdrifts(heightsDp: FloatArray) {
+    val count = heightsDp.size
+    if (count < 2) return
+    var maxH = 0f
+    for (h in heightsDp) if (h > maxH) maxH = h
+    if (maxH <= 0.4f) return
+
+    val colW = size.width / (count - 1)
+    val baseY = size.height
+
+    val snowPath = Path().apply {
+        moveTo(0f, baseY)
+        for (i in 0 until count) {
+            val x = i * colW
+            val y = baseY - heightsDp[i].dp.toPx()
+            if (i == 0) {
+                lineTo(x, y)
+            } else {
+                val prevX = (i - 1) * colW
+                val prevY = baseY - heightsDp[i - 1].dp.toPx()
+                val midX = (prevX + x) / 2f
+                val midY = (prevY + y) / 2f
+                quadraticTo(prevX, prevY, midX, midY)
+            }
+        }
+        lineTo(size.width, baseY - heightsDp[count - 1].dp.toPx())
+        lineTo(size.width, baseY)
+        close()
+    }
+
+    // Мягкий голубоватый оттенок внизу сугроба
+    drawPath(path = snowPath, color = Color(0xFFDCEEF8).copy(alpha = 0.90f))
+
+    // Светлая верхняя кромка
+    val crestPath = Path().apply {
+        for (i in 0 until count) {
+            val x = i * colW
+            val y = baseY - heightsDp[i].dp.toPx()
+            if (i == 0) {
+                moveTo(x, y)
+            } else {
+                val prevX = (i - 1) * colW
+                val prevY = baseY - heightsDp[i - 1].dp.toPx()
+                val midX = (prevX + x) / 2f
+                val midY = (prevY + y) / 2f
+                quadraticTo(prevX, prevY, midX, midY)
+            }
+        }
+    }
+    drawPath(
+        path = crestPath,
+        color = Color(0xFFFAF8F4),
+        style = Stroke(width = 7.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+    )
+    drawPath(
+        path = crestPath,
+        color = DeepInk.copy(alpha = 0.20f),
+        style = Stroke(width = 1.6.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+    )
+}
+
+private fun DrawScope.drawFestiveSnowplow(
+    xDp: Float,
+    scaleMultiplier: Float,
+    collectedRatio: Float,
+    timeSec: Float
+) {
+    val s = 1.dp.toPx() * scaleMultiplier
+    val left = xDp.dp.toPx()
+    val groundY = size.height - 2.dp.toPx()
+    val bounce = sin(timeSec * 14f) * 1.6f * s
+    val bodyBaseY = groundY - 14f * s + bounce
+
+    // Луч тёплой фары вперёд по сугробу
+    val beam = Path().apply {
+        moveTo(left + 122f * s, bodyBaseY - 14f * s)
+        lineTo(left + 215f * s, groundY - 38f * s)
+        lineTo(left + 215f * s, groundY)
+        lineTo(left + 122f * s, bodyBaseY + 2f * s)
+        close()
+    }
+    drawPath(beam, color = StarlightGold.copy(alpha = 0.22f))
+
+    // Гора собранного снега в кузове (растёт по мере очистки!)
+    if (collectedRatio > 0.04f) {
+        val heapH = 34f * s * (0.3f + 0.7f * collectedRatio)
+        val heapPath = Path().apply {
+            moveTo(left + 8f * s, bodyBaseY - 26f * s)
+            quadraticTo(
+                left + 38f * s,
+                bodyBaseY - 26f * s - heapH,
+                left + 68f * s,
+                bodyBaseY - 26f * s
+            )
+            close()
+        }
+        drawPath(heapPath, color = Color(0xFFFAF8F4))
+        drawPath(heapPath, color = DeepInk.copy(alpha = 0.35f), style = Stroke(width = 1.8f * s))
+    }
+
+    // Кузов
+    val bed = Path().apply {
+        moveTo(left + 4f * s, bodyBaseY - 26f * s)
+        lineTo(left + 72f * s, bodyBaseY - 26f * s)
+        lineTo(left + 72f * s, bodyBaseY + 2f * s)
+        lineTo(left + 4f * s, bodyBaseY + 2f * s)
+        close()
+    }
+    drawPath(bed, color = CozyGinger)
+    drawPath(bed, color = DeepInk, style = Stroke(width = 2.4f * s, join = StrokeJoin.Round))
+
+    // Маленькая гирлянда на борту кузова
+    val bulbColors = listOf(StarlightGold, PineLeaf, IceBlue, CrimsonRibbon)
+    drawLine(
+        color = PineLeaf,
+        start = Offset(left + 10f * s, bodyBaseY - 18f * s),
+        end = Offset(left + 66f * s, bodyBaseY - 18f * s),
+        strokeWidth = 2.2f * s,
+        cap = StrokeCap.Round
+    )
+    for (i in 0..4) {
+        val bx = left + (14f + i * 12f) * s
+        val by = bodyBaseY - (14f + if (i % 2 == 0) 0f else 2.5f) * s
+        val pulse = 0.6f + 0.4f * sin(timeSec * 5f + i * 1.4f)
+        drawCircle(color = bulbColors[i % bulbColors.size].copy(alpha = pulse), radius = 3.2f * s, center = Offset(bx, by))
+    }
+
+    // Красная кабина
+    val cab = Path().apply {
+        moveTo(left + 72f * s, bodyBaseY + 2f * s)
+        lineTo(left + 72f * s, bodyBaseY - 56f * s)
+        lineTo(left + 104f * s, bodyBaseY - 56f * s)
+        lineTo(left + 114f * s, bodyBaseY - 32f * s)
+        lineTo(left + 126f * s, bodyBaseY - 26f * s)
+        lineTo(left + 126f * s, bodyBaseY + 2f * s)
+        close()
+    }
+    drawPath(cab, color = CrimsonRibbon)
+    drawPath(cab, color = DeepInk, style = Stroke(width = 2.6f * s, join = StrokeJoin.Round))
+
+    // Снежная шапочка на крыше кабины
+    drawOval(
+        color = Color(0xFFFAF8F4),
+        topLeft = Offset(left + 70f * s, bodyBaseY - 61f * s),
+        size = Size(36f * s, 9f * s)
+    )
+
+    // Окно кабины + колпачок водителя
+    val window = Path().apply {
+        moveTo(left + 80f * s, bodyBaseY - 32f * s)
+        lineTo(left + 80f * s, bodyBaseY - 49f * s)
+        lineTo(left + 99f * s, bodyBaseY - 49f * s)
+        lineTo(left + 106f * s, bodyBaseY - 32f * s)
+        close()
+    }
+    drawPath(window, color = FrostTint)
+    drawPath(window, color = DeepInk, style = Stroke(width = 2f * s, join = StrokeJoin.Round))
+    // Крошечный колпак Санты в окне
+    val hat = Path().apply {
+        moveTo(left + 86f * s, bodyBaseY - 36f * s)
+        lineTo(left + 93f * s, bodyBaseY - 46f * s)
+        lineTo(left + 98f * s, bodyBaseY - 36f * s)
+        close()
+    }
+    drawPath(hat, color = CrimsonRibbon)
+    drawCircle(color = CreamyCard, radius = 2.2f * s, center = Offset(left + 93f * s, bodyBaseY - 46f * s))
+
+    // Мигающий золотой маячок на крыше
+    val beaconPulse = 0.5f + 0.5f * sin(timeSec * 9f)
+    drawCircle(
+        color = StarlightGold.copy(alpha = 0.35f * beaconPulse),
+        radius = 12f * s,
+        center = Offset(left + 88f * s, bodyBaseY - 64f * s)
+    )
+    drawCircle(
+        color = StarlightGold,
+        radius = 4.6f * s,
+        center = Offset(left + 88f * s, bodyBaseY - 64f * s)
+    )
+
+    // Фара
+    drawCircle(color = StarlightGold, radius = 4.5f * s, center = Offset(left + 124f * s, bodyBaseY - 12f * s))
+    drawCircle(color = DeepInk, radius = 4.5f * s, center = Offset(left + 124f * s, bodyBaseY - 12f * s), style = Stroke(width = 1.5f * s))
+
+    // Ковш снегоуборщика
+    val blade = Path().apply {
+        moveTo(left + 128f * s, bodyBaseY - 18f * s)
+        quadraticTo(
+            left + 148f * s,
+            groundY - 12f * s,
+            left + 150f * s,
+            groundY
+        )
+        lineTo(left + 136f * s, groundY)
+        quadraticTo(
+            left + 134f * s,
+            groundY - 12f * s,
+            left + 122f * s,
+            bodyBaseY - 10f * s
+        )
+        close()
+    }
+    drawPath(blade, color = WarmParchment)
+    drawPath(blade, color = DeepInk, style = Stroke(width = 2.4f * s, join = StrokeJoin.Round))
+    drawLine(
+        color = CrimsonRibbon,
+        start = Offset(left + 128f * s, bodyBaseY - 8f * s),
+        end = Offset(left + 143f * s, groundY - 4f * s),
+        strokeWidth = 3f * s,
+        cap = StrokeCap.Round
+    )
+
+    // Вращающиеся колёса
+    listOf(left + 32f * s, left + 98f * s).forEach { wx ->
+        val wy = groundY - 12f * s
+        drawCircle(color = DeepInk, radius = 12f * s, center = Offset(wx, wy))
+        drawCircle(color = CreamyCard, radius = 5.5f * s, center = Offset(wx, wy))
+        val angle = timeSec * 10f
+        drawLine(
+            color = DeepInk,
+            start = Offset(wx - cos(angle) * 4.5f * s, wy - sin(angle) * 4.5f * s),
+            end = Offset(wx + cos(angle) * 4.5f * s, wy + sin(angle) * 4.5f * s),
+            strokeWidth = 1.6f * s,
+            cap = StrokeCap.Round
+        )
     }
 }
