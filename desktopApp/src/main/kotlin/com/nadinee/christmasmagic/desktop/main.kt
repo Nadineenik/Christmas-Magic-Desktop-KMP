@@ -57,6 +57,11 @@ import java.time.Duration
 import java.time.LocalDateTime
 import kotlin.math.PI
 import kotlin.math.cos
+import java.awt.Cursor
+import java.awt.Point
+import java.awt.Toolkit
+import java.awt.image.BufferedImage
+import kotlin.math.sqrt
 
 private val DeepInk = Color(0xFF3A261E)
 private val MutedInk = Color(0xFF7B5E4B)
@@ -95,6 +100,26 @@ private data class DecorativeEffectParticle(
     val ageSec: Float,
     val maxAgeSec: Float,
     val isFrost: Boolean
+)
+
+private data class SnowballProjectile(
+    val xDp: Float,
+    val yDp: Float,
+    val vxDp: Float,
+    val vyDp: Float,
+    val radiusDp: Float = 13f
+)
+
+private data class ScreenSnowSplat(
+    val targetXDp: Float,
+    val targetYDp: Float,
+    val startXDp: Float,
+    val startYDp: Float,
+    val ageSec: Float = 0f,
+    val flyDurationSec: Float = 0.42f,
+    val totalDurationSec: Float = 3.8f,
+    val sizeDp: Float = 72f,
+    val seed: Int = 1
 )
 
 fun main() = application {
@@ -183,6 +208,66 @@ private fun DesktopOverlayContent(
     var snowplowCollected by remember { mutableStateOf(0f) }
 
     var effects by remember { mutableStateOf(emptyList<DecorativeEffectParticle>()) }
+
+    val blankCursor = remember {
+        val img = BufferedImage(16, 16, BufferedImage.TYPE_INT_ARGB)
+        Toolkit.getDefaultToolkit().createCustomCursor(img, Point(0, 0), "blank_glove")
+    }
+    var cursorXDp by remember { mutableStateOf(-100f) }
+    var cursorYDp by remember { mutableStateOf(-100f) }
+    var showGloveCursor by remember { mutableStateOf(false) }
+
+    var holdingSnowball by remember { mutableStateOf(false) }
+    var isScoopDragging by remember { mutableStateOf(false) }
+    var dragVelX by remember { mutableStateOf(0f) }
+    var dragVelY by remember { mutableStateOf(0f) }
+    var snowballs by remember { mutableStateOf(emptyList<SnowballProjectile>()) }
+    var screenSplats by remember { mutableStateOf(emptyList<ScreenSnowSplat>()) }
+
+    fun triggerSnowBurst(centerXDp: Float, centerYDp: Float, count: Int = 10) {
+        val burst = List(count) {
+            DecorativeEffectParticle(
+                xDp = centerXDp + (Random.nextFloat() - 0.5f) * 20f,
+                yDp = centerYDp + (Random.nextFloat() - 0.5f) * 20f,
+                vxDp = (Random.nextFloat() - 0.5f) * 165f,
+                vyDp = -45f - Random.nextFloat() * 110f,
+                sizeDp = 16f + Random.nextFloat() * 12f,
+                ageSec = 0f,
+                maxAgeSec = 0.55f,
+                isFrost = true
+            )
+        }
+        effects = (effects + burst).takeLast(56)
+    }
+
+    fun scoopSnowAt(xDp: Float) {
+        val colW = screenWidthDp / driftHeights.size
+        val col = (xDp / colW).toInt().coerceIn(0, driftHeights.lastIndex)
+        driftHeights[col] = (driftHeights[col] - 10f).coerceAtLeast(0f)
+        if (col > 0) driftHeights[col - 1] = (driftHeights[col - 1] - 4f).coerceAtLeast(0f)
+        if (col < driftHeights.lastIndex) driftHeights[col + 1] = (driftHeights[col + 1] - 4f).coerceAtLeast(0f)
+        driftVersion++
+        holdingSnowball = true
+        triggerSnowBurst(xDp, screenHeightDp - 18f, count = 5)
+    }
+
+    fun hitCharacterAndReturnFire(charX: Float, charY: Float, kind: CharacterKind?) {
+        triggerSnowBurst(charX, charY, count = 12)
+        if (kind != null) {
+            world = ChristmasWorldEngine.onCharacterTapped(world, kind)
+        } else {
+            world = ChristmasWorldEngine.callGrinchFriends(world)
+        }
+        val splat = ScreenSnowSplat(
+            startXDp = charX,
+            startYDp = charY,
+            targetXDp = (screenWidthDp * (0.28f + Random.nextFloat() * 0.44f)),
+            targetYDp = (screenHeightDp * (0.22f + Random.nextFloat() * 0.42f)),
+            sizeDp = 64f + Random.nextFloat() * 26f,
+            seed = Random.nextInt(1, 999)
+        )
+        screenSplats = (screenSplats + splat).takeLast(5)
+    }
 
     fun spawnSparkles(centerXDp: Float, centerYDp: Float, count: Int = 7) {
         val burst = List(count) {
@@ -335,6 +420,69 @@ private fun DesktopOverlayContent(
 
                 snowplowXDp = if (nextX > screenWidthDp + 90f) null else nextX
             }
+            // Полёт и попадания снежков
+            if (snowballs.isNotEmpty()) {
+                val activeGrinchNow = world.grinch
+                val nextBalls = mutableListOf<SnowballProjectile>()
+                for (b in snowballs) {
+                    val nx = b.xDp + b.vxDp * 0.033f
+                    val ny = b.yDp + b.vyDp * 0.033f
+                    val nvy = b.vyDp + 620f * 0.033f
+
+                    if (nx < -60f || nx > screenWidthDp + 60f) continue
+
+                    // Проверка попадания в персонажей
+                    var hit = false
+                    for (actor in world.actors) {
+                        val hiddenByGrinch = activeGrinchNow != null && (
+                                (actor.id == CharacterKind.TREE && activeGrinchNow.stolenTree) ||
+                                        (actor.id == CharacterKind.SANTA && activeGrinchNow.santaLeftScreen)
+                                )
+                        if (!actor.visible || actor.eliminatedByKrampus || hiddenByGrinch) continue
+                        val h = actor.baseHeightDp * world.scaleMultiplier
+                        val w = h * (240f / 280f)
+                        val bottom = screenHeightDp - 4f + actor.yOffsetDp + actor.dodgeYDp
+                        if (nx in actor.xDp..(actor.xDp + w) && ny in (bottom - h)..bottom) {
+                            hitCharacterAndReturnFire(nx, ny, actor.id)
+                            hit = true
+                            break
+                        }
+                    }
+                    if (hit) continue
+
+                    // Проверка попадания в Гринча
+                    if (activeGrinchNow != null) {
+                        val gh = 195f * world.scaleMultiplier
+                        val gw = gh * (240f / 280f)
+                        val gBottom = screenHeightDp - 4f
+                        if (nx in activeGrinchNow.xDp..(activeGrinchNow.xDp + gw) && ny in (gBottom - gh)..gBottom) {
+                            hitCharacterAndReturnFire(nx, ny, null)
+                            continue
+                        }
+                    }
+
+                    // Упал в сугроб / на землю
+                    if (ny >= screenHeightDp - 6f) {
+                        val colW = screenWidthDp / driftHeights.size
+                        val col = (nx / colW).toInt().coerceIn(0, driftHeights.lastIndex)
+                        driftHeights[col] = (driftHeights[col] + 2f).coerceAtMost(46f)
+                        driftVersion++
+                        triggerSnowBurst(nx, screenHeightDp - 10f, count = 6)
+                        continue
+                    }
+
+                    nextBalls.add(b.copy(xDp = nx, yDp = ny, vyDp = nvy))
+                }
+                snowballs = nextBalls
+            }
+
+            // Анимация ответных снежков, прилетевших в экран
+            if (screenSplats.isNotEmpty()) {
+                screenSplats = screenSplats.mapNotNull { s ->
+                    val na = s.ageSec + 0.033f
+                    if (na >= s.totalDurationSec) null else s.copy(ageSec = na)
+                }
+            }
         }
     }
 
@@ -376,6 +524,12 @@ private fun DesktopOverlayContent(
             }
             val cx = cursor.x
             val cy = cursor.y
+            cursorXDp = cx
+            cursorYDp = cy
+            val colW = screenWidthDp / driftHeights.size
+            val colIdx = (cx / colW).toInt().coerceIn(0, driftHeights.lastIndex)
+            val driftAtCursor = driftHeights[colIdx]
+            val overDrift = driftAtCursor > 4f && cy >= (screenHeightDp - driftAtCursor - 18f)
 
             val currentGrinch = world.grinch
             val overActor = world.actors.any { actor ->
@@ -418,11 +572,16 @@ private fun DesktopOverlayContent(
             val overCountdown = world.showCountdown &&
                     cx in (countdownXDp - 6f)..(countdownXDp + countdownWidthDp + 6f) &&
                     cy in (countdownYDp - 6f)..(countdownYDp + countdownHeightDp + 6f)
-            val anyDragging = isDockDragged || isCountdownDragged || world.isGiftDragging || world.actors.any { it.isDragging }
-            WindowsOverlayHelper.setClickThrough(
-                awtWindow,
-                !(overActor || overGrinch || overGift || overDock || overCountdown || anyDragging)
-            )
+            val anyDragging = isDockDragged || isCountdownDragged || isScoopDragging ||
+                    world.isGiftDragging || world.actors.any { it.isDragging }
+            val clickThrough = !(overActor || overGrinch || overGift || overDock ||
+                    overCountdown || overDrift || holdingSnowball || anyDragging)
+            WindowsOverlayHelper.setClickThrough(awtWindow, clickThrough)
+
+            val wantGlove = !clickThrough && !overDock && !overCountdown &&
+                    (overDrift || overActor || overGrinch || overGift || holdingSnowball || isScoopDragging)
+            showGloveCursor = wantGlove
+            awtWindow.cursor = if (wantGlove) blankCursor else Cursor.getDefaultCursor()
         }
     }
 
@@ -818,6 +977,141 @@ private fun DesktopOverlayContent(
                     countdownYDp = countdownYDp.coerceIn(8f, (screenHeightDp - countdownHeightDp - 8f).coerceAtLeast(8f))
                 }
             )
+        }
+        // Зона захвата сугробов рукой (клик — взять снежок, потянуть — кинуть!)
+        Box(
+            modifier = Modifier
+                .align(Alignment.BottomStart)
+                .fillMaxWidth()
+                .height(64.dp)
+                .pointerInput(Unit) {
+                    detectTapGestures(
+                        onTap = { pos ->
+                            val xDp = pos.x / density
+                            val colW = screenWidthDp / driftHeights.size
+                            val col = (xDp / colW).toInt().coerceIn(0, driftHeights.lastIndex)
+                            if (driftHeights[col] > 4f) {
+                                scoopSnowAt(xDp)
+                            }
+                        }
+                    )
+                }
+                .pointerInput(Unit) {
+                    detectDragGestures(
+                        onDragStart = { start ->
+                            val xDp = start.x / density
+                            val colW = screenWidthDp / driftHeights.size
+                            val col = (xDp / colW).toInt().coerceIn(0, driftHeights.lastIndex)
+                            if (driftHeights[col] > 4f) {
+                                isScoopDragging = true
+                                dragVelX = 0f
+                                dragVelY = -360f
+                                scoopSnowAt(xDp)
+                            }
+                        },
+                        onDrag = { change, dragAmount ->
+                            if (isScoopDragging) {
+                                change.consume()
+                                val vx = (dragAmount.x / density) * 28f
+                                val vy = (dragAmount.y / density) * 28f
+                                dragVelX = dragVelX * 0.6f + vx * 0.4f
+                                dragVelY = dragVelY * 0.6f + vy * 0.4f
+                            }
+                        },
+                        onDragEnd = {
+                            if (isScoopDragging) {
+                                isScoopDragging = false
+                                holdingSnowball = false
+                                val launchVx = dragVelX.coerceIn(-760f, 760f)
+                                val launchVy = dragVelY.coerceIn(-860f, -220f)
+                                snowballs = (snowballs + SnowballProjectile(
+                                    xDp = cursorXDp,
+                                    yDp = cursorYDp,
+                                    vxDp = launchVx,
+                                    vyDp = launchVy
+                                )).takeLast(12)
+                            }
+                        },
+                        onDragCancel = {
+                            isScoopDragging = false
+                            holdingSnowball = false
+                        }
+                    )
+                }
+        )
+
+        // Если в руке снежок — клик в любое место экрана кидает его туда!
+        if (holdingSnowball && !isScoopDragging) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .pointerInput(Unit) {
+                        detectTapGestures(
+                            onTap = { pos ->
+                                val tx = pos.x / density
+                                val ty = pos.y / density
+                                holdingSnowball = false
+
+                                val activeGrinchNow = world.grinch
+                                var hitSomething = false
+                                for (actor in world.actors) {
+                                    val hiddenByGrinch = activeGrinchNow != null && (
+                                            (actor.id == CharacterKind.TREE && activeGrinchNow.stolenTree) ||
+                                                    (actor.id == CharacterKind.SANTA && activeGrinchNow.santaLeftScreen)
+                                            )
+                                    if (!actor.visible || actor.eliminatedByKrampus || hiddenByGrinch) continue
+                                    val h = actor.baseHeightDp * world.scaleMultiplier
+                                    val w = h * (240f / 280f)
+                                    val bottom = screenHeightDp - 4f + actor.yOffsetDp + actor.dodgeYDp
+                                    if (tx in actor.xDp..(actor.xDp + w) && ty in (bottom - h)..bottom) {
+                                        hitCharacterAndReturnFire(tx, ty, actor.id)
+                                        hitSomething = true
+                                        break
+                                    }
+                                }
+                                if (!hitSomething && activeGrinchNow != null) {
+                                    val gh = 195f * world.scaleMultiplier
+                                    val gw = gh * (240f / 280f)
+                                    if (tx in activeGrinchNow.xDp..(activeGrinchNow.xDp + gw) && ty in (screenHeightDp - 4f - gh)..screenHeightDp) {
+                                        hitCharacterAndReturnFire(tx, ty, null)
+                                        hitSomething = true
+                                    }
+                                }
+                                if (!hitSomething) {
+                                    triggerSnowBurst(tx, ty, count = 10)
+                                }
+                            }
+                        )
+                    }
+            )
+        }
+
+        // Летящие снежки + ответные кляксы на стекле экрана
+        if (snowballs.isNotEmpty() || screenSplats.isNotEmpty()) {
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                snowballs.forEach { b ->
+                    val cx = b.xDp.dp.toPx()
+                    val cy = b.yDp.dp.toPx()
+                    val r = b.radiusDp.dp.toPx()
+                    drawCircle(color = Color(0xFFFAF8F4), radius = r, center = Offset(cx, cy))
+                    drawCircle(color = DeepInk.copy(alpha = 0.72f), radius = r, center = Offset(cx, cy), style = Stroke(width = 2.dp.toPx()))
+                    drawCircle(color = Color(0xFFDCEEF8), radius = r * 0.45f, center = Offset(cx + r * 0.25f, cy + r * 0.25f))
+                }
+                screenSplats.forEach { s ->
+                    drawScreenSnowSplat(s)
+                }
+            }
+        }
+
+        // Белая перчатка-курсор (как у Микки Мауса) поверх всего
+        if (showGloveCursor && cursorXDp >= 0f && cursorYDp >= 0f) {
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                drawCartoonGloveCursor(
+                    tipXDp = cursorXDp,
+                    tipYDp = cursorYDp,
+                    holdingSnowball = holdingSnowball
+                )
+            }
         }
 
         StorybookControlDock(
@@ -1541,7 +1835,9 @@ private fun CharacterPill(
             }
         }
     }
+
 }
+
 
 @Composable
 private fun ActionPill(
@@ -2469,6 +2765,161 @@ private fun DrawScope.drawFestiveSnowplow(
             start = Offset(wx - cos(angle) * 4.5f * s, wy - sin(angle) * 4.5f * s),
             end = Offset(wx + cos(angle) * 4.5f * s, wy + sin(angle) * 4.5f * s),
             strokeWidth = 1.6f * s,
+            cap = StrokeCap.Round
+        )
+    }
+}
+
+private fun DrawScope.drawScreenSnowSplat(splat: ScreenSnowSplat) {
+    if (splat.ageSec < splat.flyDurationSec) {
+        val p = (splat.ageSec / splat.flyDurationSec).coerceIn(0f, 1f)
+        val arcY = -sin(p * PI).toFloat() * 48.dp.toPx()
+        val x = (splat.startXDp + (splat.targetXDp - splat.startXDp) * p).dp.toPx()
+        val y = (splat.startYDp + (splat.targetYDp - splat.startYDp) * p).dp.toPx() + arcY
+        val r = (12f + (splat.sizeDp * 0.45f) * p * p).dp.toPx()
+        drawCircle(color = Color(0xFFFAF8F4), radius = r, center = Offset(x, y))
+        drawCircle(color = DeepInk.copy(alpha = 0.65f), radius = r, center = Offset(x, y), style = Stroke(width = 2.dp.toPx()))
+        return
+    }
+
+    val splatAge = splat.ageSec - splat.flyDurationSec
+    val stickLen = (splat.totalDurationSec - splat.flyDurationSec).coerceAtLeast(0.5f)
+    val fadeP = (splatAge / stickLen).coerceIn(0f, 1f)
+    val alpha = if (fadeP < 0.65f) 0.94f else (1f - (fadeP - 0.65f) / 0.35f).coerceIn(0f, 1f) * 0.94f
+    val slideY = (fadeP * fadeP) * 44.dp.toPx()
+    val cx = splat.targetXDp.dp.toPx()
+    val cy = splat.targetYDp.dp.toPx() + slideY
+    val r = (splat.sizeDp * 0.5f).dp.toPx()
+
+    val blobs = listOf(
+        Triple(0f, 0f, 0.85f),
+        Triple(-0.55f, -0.35f, 0.44f),
+        Triple(0.52f, -0.28f, 0.48f),
+        Triple(-0.42f, 0.48f, 0.42f),
+        Triple(0.45f, 0.42f, 0.40f),
+        Triple(0.04f, -0.62f, 0.36f),
+        Triple(-0.08f, 0.66f, 0.34f)
+    )
+    blobs.forEach { (ox, oy, rs) ->
+        drawCircle(
+            color = Color(0xFFDCEEF8).copy(alpha = alpha * 0.85f),
+            radius = r * rs + 2.dp.toPx(),
+            center = Offset(cx + ox * r, cy + oy * r + 2.dp.toPx())
+        )
+    }
+    blobs.forEach { (ox, oy, rs) ->
+        drawCircle(
+            color = Color(0xFFFAF8F4).copy(alpha = alpha),
+            radius = r * rs,
+            center = Offset(cx + ox * r, cy + oy * r)
+        )
+    }
+    for (i in 0 until 6) {
+        val ang = i * (PI / 3.0) + (splat.seed % 10) * 0.3
+        val dist = r * (1.05f + (i % 2) * 0.25f)
+        drawCircle(
+            color = Color(0xFFFAF8F4).copy(alpha = alpha * 0.9f),
+            radius = (3.5f + (i % 3) * 1.6f).dp.toPx(),
+            center = Offset(cx + cos(ang).toFloat() * dist, cy + sin(ang).toFloat() * dist)
+        )
+    }
+}
+
+private fun DrawScope.drawCartoonGloveCursor(
+    tipXDp: Float,
+    tipYDp: Float,
+    holdingSnowball: Boolean
+) {
+    val s = 1.dp.toPx()
+    val x = tipXDp.dp.toPx()
+    val y = tipYDp.dp.toPx()
+
+    if (holdingSnowball) {
+        drawCircle(
+            color = Color(0xFFFAF8F4),
+            radius = 14f * s,
+            center = Offset(x + 2f * s, y + 6f * s)
+        )
+        drawCircle(
+            color = DeepInk.copy(alpha = 0.78f),
+            radius = 14f * s,
+            center = Offset(x + 2f * s, y + 6f * s),
+            style = Stroke(width = 2.2f * s)
+        )
+    }
+
+    val palmCx = x + 10f * s
+    val palmCy = y + 20f * s
+
+    val fingers = if (holdingSnowball) {
+        listOf(
+            Triple(-8f, -11f, 5.5f),
+            Triple(0f, -14f, 5.6f),
+            Triple(8f, -12f, 5.3f),
+            Triple(14f, -7f, 4.8f)
+        )
+    } else {
+        listOf(
+            Triple(-9f, -15f, 5.4f),
+            Triple(-1f, -17f, 5.6f),
+            Triple(7f, -14f, 5.4f),
+            Triple(14f, -9f, 4.8f)
+        )
+    }
+
+    drawOval(
+        color = DeepInk.copy(alpha = 0.16f),
+        topLeft = Offset(palmCx - 16f * s, palmCy - 10f * s),
+        size = Size(34f * s, 28f * s)
+    )
+
+    drawOval(
+        color = Color(0xFFFFFFFF),
+        topLeft = Offset(palmCx - 11f * s, palmCy + 10f * s),
+        size = Size(25f * s, 11f * s)
+    )
+    drawOval(
+        color = DeepInk,
+        topLeft = Offset(palmCx - 11f * s, palmCy + 10f * s),
+        size = Size(25f * s, 11f * s),
+        style = Stroke(width = 2.2f * s)
+    )
+
+    drawOval(
+        color = Color(0xFFFFFFFF),
+        topLeft = Offset(palmCx - 22f * s, palmCy - 4f * s),
+        size = Size(16f * s, 11f * s)
+    )
+    drawOval(
+        color = DeepInk,
+        topLeft = Offset(palmCx - 22f * s, palmCy - 4f * s),
+        size = Size(16f * s, 11f * s),
+        style = Stroke(width = 2.2f * s)
+    )
+
+    fingers.forEach { (ox, oy, r) ->
+        drawCircle(color = Color(0xFFFFFFFF), radius = r * s, center = Offset(palmCx + ox * s, palmCy + oy * s))
+        drawCircle(color = DeepInk, radius = r * s, center = Offset(palmCx + ox * s, palmCy + oy * s), style = Stroke(width = 2.2f * s))
+    }
+
+    drawOval(
+        color = Color(0xFFFFFFFF),
+        topLeft = Offset(palmCx - 15f * s, palmCy - 11f * s),
+        size = Size(32f * s, 25f * s)
+    )
+    drawOval(
+        color = DeepInk,
+        topLeft = Offset(palmCx - 15f * s, palmCy - 11f * s),
+        size = Size(32f * s, 25f * s),
+        style = Stroke(width = 2.2f * s)
+    )
+
+    for (i in -1..1) {
+        drawLine(
+            color = DeepInk,
+            start = Offset(palmCx + (i * 5.5f) * s, palmCy - 4f * s),
+            end = Offset(palmCx + (i * 6.5f) * s, palmCy + 6f * s),
+            strokeWidth = 2f * s,
             cap = StrokeCap.Round
         )
     }
