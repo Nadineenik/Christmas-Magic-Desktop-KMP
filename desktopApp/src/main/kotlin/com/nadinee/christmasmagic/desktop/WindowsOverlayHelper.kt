@@ -11,6 +11,8 @@ import com.sun.jna.platform.win32.WinDef.RECT
 
 data class CursorPoint(val x: Float, val y: Float)
 
+data class ForegroundWindowTop(val leftDp: Float, val rightDp: Float, val topDp: Float)
+
 object WindowsOverlayHelper {
     private var lastClickThrough: Boolean? = null
 
@@ -74,6 +76,68 @@ object WindowsOverlayHelper {
             w > 120 && h > 120
         } catch (_: Throwable) {
             false
+        }
+    }
+
+    private const val VK_CONTROL = 0x11
+    private const val VK_SHIFT = 0x10
+    private const val VK_H = 0x48
+    private var lastHotkeyDown = false
+
+    fun pollHideHotkeyPressed(): Boolean {
+        return try {
+            val ctrl = (User32.INSTANCE.GetAsyncKeyState(VK_CONTROL).toInt() and 0x8000) != 0
+            val shift = (User32.INSTANCE.GetAsyncKeyState(VK_SHIFT).toInt() and 0x8000) != 0
+            val h = (User32.INSTANCE.GetAsyncKeyState(VK_H).toInt() and 0x8000) != 0
+            val down = ctrl && shift && h
+            val triggered = down && !lastHotkeyDown
+            lastHotkeyDown = down
+            triggered
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    fun getForegroundWindowTop(awtWindow: Window, density: Float): ForegroundWindowTop? {
+        if (!awtWindow.isShowing) return null
+        return try {
+            val fg = User32.INSTANCE.GetForegroundWindow() ?: return null
+            if (!User32.INSTANCE.IsWindowVisible(fg)) return null
+
+            val ourPtr = Native.getComponentPointer(awtWindow)
+            if (ourPtr != null && fg.pointer != null &&
+                Pointer.nativeValue(fg.pointer) == Pointer.nativeValue(ourPtr)
+            ) {
+                return null
+            }
+
+            val classBuf = CharArray(128)
+            val len = User32.INSTANCE.GetClassName(fg, classBuf, classBuf.size)
+            val className = if (len > 0) String(classBuf, 0, len) else ""
+            if (className == "Progman" ||
+                className == "WorkerW" ||
+                className == "Shell_TrayWnd" ||
+                className == "Shell_SecondaryTrayWnd"
+            ) {
+                return null
+            }
+
+            val rect = RECT()
+            if (!User32.INSTANCE.GetWindowRect(fg, rect)) return null
+            if (rect.left <= -10000 || rect.top <= -10000) return null
+            val w = rect.right - rect.left
+            val h = rect.bottom - rect.top
+            if (w < 260 || h < 120) return null
+
+            val loc = awtWindow.locationOnScreen
+            val safeDensity = density.coerceAtLeast(0.5f)
+            ForegroundWindowTop(
+                leftDp = (rect.left - loc.x) / safeDensity,
+                rightDp = (rect.right - loc.x) / safeDensity,
+                topDp = (rect.top - loc.y) / safeDensity
+            )
+        } catch (_: Throwable) {
+            null
         }
     }
 }
